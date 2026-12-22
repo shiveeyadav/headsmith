@@ -84,27 +84,29 @@ async function wizard() {
     if (step === 2) { const n = ORDER.photos;
       frame(`<h1>Upload your selfies</h1><p class="lead">8–12 photos is best. At least 6. Only you in each photo.</p>
         <div class="tips"><div class="tip good"><b>✓ Good selfies</b><ul><li>Close-ups: head and shoulders</li><li>Face clearly visible, in focus</li><li>Different angles and places</li><li>Natural daylight</li><li>Recent photos</li></ul></div><div class="tip bad"><b>✕ Avoid</b><ul><li>Sunglasses, hats, masks</li><li>Other people in the photo</li><li>Heavy filters</li><li>Blurry or dark photos</li><li>Full-body or far-away shots</li></ul></div></div>
-        <div class="skipped" id="skipped" hidden></div><p class="upst" id="upst" role="status" hidden></p>
+        <div class="skipped" id="skipped" ${SKIP ? '' : 'hidden'}>${SKIP}</div><p class="upst" id="upst" role="status" hidden></p>
         <label class="drop" id="drop"><input type="file" id="fi" accept="image/*" multiple hidden><b style="font-size:18px">📷 Choose photos</b><p class="dim small">or drag them here · JPG, PNG or HEIC from your phone</p></label>
-        <div class="thumbs" id="ths">${ORDER.thumbs.map((t, i) => `<div class="th"><img src="${t}" alt="Selfie ${i + 1}"><button data-rm="${i}" aria-label="Remove photo">✕</button></div>`).join('')}</div>
+        <div class="thumbs" id="ths">${ORDER.thumbs.map((t, i) => `<div class="th"><img src="${t}" alt="Selfie ${i + 1}"><button data-rm="${i}" aria-label="Remove photo">✕</button></div>`).join('')}${REJ.map((r, i) => `<div class="th bad"><img src="${r.src}" alt=""><span class="why">${esc(r.msg)}</span><button data-rj="${i}" aria-label="Hide">✕</button></div>`).join('')}</div>
         <div class="count"><span id="cnt">${n} photo${n === 1 ? '' : 's'}</span><div class="meter"><i style="width:${Math.min(100, n / 10 * 100)}%"></i></div><span class="dim small">${n >= 8 ? 'Great' : n >= 6 ? 'Enough, more is better' : `${6 - n} more needed`}</span></div>`,
         `<button class="btn" id="bk">Back</button><span class="dim"></span><button class="btn dark" id="nx" ${n >= 6 ? '' : 'disabled'}>Continue</button>`);
       const add = async files => { if (busy) return; // one batch at a time; every chosen photo is taken in one go
         const list = [...files].filter(f => !f.type || /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)).slice(0, 20 - ORDER.photos);
-        if (!list.length) return; busy = true; const skipped = {}; let done = 0;
+        if (!list.length) return; busy = true; SKIP = ''; const skipped = {}; let done = 0;
         const status = $('#upst'); status.hidden = false; $('#drop').classList.add('busy');
         for (const f of list) { status.textContent = `Checking and adding photo ${++done} of ${list.length}…`;
           const ph = document.createElement('div'); ph.className = 'th up'; $('#ths').appendChild(ph);
           try { const { data, hash } = await shrink(f);
             let r; try { r = await api(`orders/${ORDER.id}/photos`, { body: { data } }); } catch (e1) { await new Promise(ok => setTimeout(ok, 1200)); r = await api(`orders/${ORDER.id}/photos`, { body: { data } }); } // one retry on a network blip
             ORDER = r.order; seen.push(hash); ph.classList.remove('up'); ph.innerHTML = `<img src="${data}" alt="">`;
-          } catch (e) { ph.remove(); const k = e.kind || 'other'; (skipped[k] = skipped[k] || { msg: e.kind ? e.message : (e.message || 'Could not be uploaded'), n: 0 }).n++; } }
+          } catch (e) { ph.remove(); REJ.push({ src: URL.createObjectURL(f), msg: e.kind ? e.message : 'Could not be uploaded, try again' }); const k = e.kind || 'other'; (skipped[k] = skipped[k] || { msg: e.kind ? e.message : (e.message || 'Could not be uploaded'), n: 0 }).n++; } }
         busy = false; draw();
         const sk = Object.values(skipped); if (sk.length) { const n = sk.reduce((a, b) => a + b.n, 0);
-          $('#skipped').innerHTML = `<b>${n} photo${n > 1 ? 's' : ''} not added</b><ul>${sk.map(x => `<li>${x.n} × ${esc(x.msg)}</li>`).join('')}</ul><p>The AI needs clear, close photos of only you, so your headshots really look like you. Head-and-shoulders selfies work best.</p>`; $('#skipped').hidden = false; } };
+          toast(`${n} photo${n > 1 ? 's' : ''} not added, see why below`);
+          SKIP = `<b>${n} photo${n > 1 ? 's' : ''} not added (marked in red below)</b><ul>${sk.map(x => `<li>${x.n} × ${esc(x.msg)}</li>`).join('')}</ul><p>The AI needs clear, close photos of only you, so your headshots really look like you. Head-and-shoulders selfies work best.</p>`; draw(); } };
       faceDetector();
       $('#fi').onchange = e => { const files = [...e.target.files]; e.target.value = ''; add(files); }; /* reset so the same photos can be picked again */ const d = $('#drop');
       d.ondragover = e => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over'); d.ondrop = e => { e.preventDefault(); d.classList.remove('over'); add(e.dataTransfer.files); };
+      $$('[data-rj]').forEach(b => b.onclick = () => { REJ.splice(+b.dataset.rj, 1); draw(); });
       $$('[data-rm]').forEach(b => b.onclick = async () => { ORDER = (await api(`orders/${ORDER.id}/photos/${b.dataset.rm}`, { method: 'DELETE' })).order; draw(); });
       $('#bk').onclick = () => { step = 0; draw(); }; $('#nx').onclick = () => { step = 3; draw(); }; return; }
     if (step === 3) { const max = INFO.packs[ORDER.pack].styles, picked = ORDER.styles;
@@ -130,7 +132,7 @@ async function wizard() {
 // Face check (like Aragon's photo checks): the AI only learns a face well from close photos, so every selfie is
 // checked in the browser: one face, big enough, not a repeat; then cropped to head and shoulders before upload.
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-let FD = null, seen = [], busy = false;
+let FD = null, seen = [], busy = false, REJ = [], SKIP = ''; // REJ: photos that were not added, shown in the grid with the reason
 function faceDetector() {
   if (!FD) FD = (async () => { try { const v = await import(MP + '/vision_bundle.mjs'); const files = await v.FilesetResolver.forVisionTasks(MP + '/wasm');
     return await v.FaceDetector.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite' }, runningMode: 'IMAGE', minDetectionConfidence: 0.5 });
@@ -145,7 +147,7 @@ async function decode(file) {
   const url = URL.createObjectURL(file);
   try { const img = new Image(); img.decoding = 'async'; img.src = url; await img.decode();
     const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); return c;
-  } catch (_) { throw new PhotoError('type', 'Photo type could not be read (try JPG or PNG)'); } finally { URL.revokeObjectURL(url); }
+  } catch (_) { throw new PhotoError('type', "Can't open this photo (use JPG or PNG)"); } finally { URL.revokeObjectURL(url); }
 }
 async function shrink(file) { const bmp = await decode(file);
   const W = bmp.width, H = bmp.height; let sx = 0, sy = 0, sw = W, sh = H;
