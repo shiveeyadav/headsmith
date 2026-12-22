@@ -90,19 +90,22 @@ async function wizard() {
         <div class="count"><span id="cnt">${n} photo${n === 1 ? '' : 's'}</span><div class="meter"><i style="width:${Math.min(100, n / 10 * 100)}%"></i></div><span class="dim small">${n >= 8 ? 'Great' : n >= 6 ? 'Enough, more is better' : `${6 - n} more needed`}</span></div>`,
         `<button class="btn" id="bk">Back</button><span class="dim"></span><button class="btn dark" id="nx" ${n >= 6 ? '' : 'disabled'}>Continue</button>`);
       const add = async files => { if (busy) return; // one batch at a time; every chosen photo is taken in one go
-        const list = [...files].filter(f => !f.type || /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)).slice(0, 20 - ORDER.photos);
-        if (!list.length) return; busy = true; SKIP = ''; const skipped = {}; let done = 0;
+        const all = [...files], imgs = all.filter(f => !f.type || /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)), list = imgs.slice(0, 20 - ORDER.photos);
+        const extra = []; if (imgs.length < all.length) extra.push(`<li>${all.length - imgs.length} × Not a photo (videos and documents can't be used)</li>`);
+        if (list.length < imgs.length) extra.push(`<li>${imgs.length - list.length} × Over the limit: up to 20 photos per order</li>`);
+        if (!list.length) { SKIP = `<b>No photos added</b><ul>${extra.join('')}</ul>`; toast('No photos added, see why above'); return draw(); }
+        busy = true; SKIP = ''; const skipped = {}; let done = 0;
         const status = $('#upst'); status.hidden = false; $('#drop').classList.add('busy');
         for (const f of list) { status.textContent = `Checking and adding photo ${++done} of ${list.length}…`;
           const ph = document.createElement('div'); ph.className = 'th up'; $('#ths').appendChild(ph);
           try { const { data, hash } = await shrink(f);
             let r; try { r = await api(`orders/${ORDER.id}/photos`, { body: { data } }); } catch (e1) { await new Promise(ok => setTimeout(ok, 1200)); r = await api(`orders/${ORDER.id}/photos`, { body: { data } }); } // one retry on a network blip
             ORDER = r.order; seen.push(hash); ph.classList.remove('up'); ph.innerHTML = `<img src="${data}" alt="">`;
-          } catch (e) { ph.remove(); REJ.push({ src: URL.createObjectURL(f), msg: e.kind ? e.message : 'Could not be uploaded, try again' }); const k = e.kind || 'other'; (skipped[k] = skipped[k] || { msg: e.kind ? e.message : (e.message || 'Could not be uploaded'), n: 0 }).n++; } }
+          } catch (e) { ph.remove(); REJ.push({ src: URL.createObjectURL(f), msg: e.kind ? e.message.split(':')[0] : 'Upload failed' }); const k = e.kind || 'other'; (skipped[k] = skipped[k] || { msg: e.kind ? e.message : ((e.message || 'Could not be uploaded') + ': check your internet and try this photo again'), n: 0 }).n++; } }
         busy = false; draw();
-        const sk = Object.values(skipped); if (sk.length) { const n = sk.reduce((a, b) => a + b.n, 0);
+        const sk = Object.values(skipped); if (sk.length || extra.length) { const n = sk.reduce((a, b) => a + b.n, 0) + all.length - list.length;
           toast(`${n} photo${n > 1 ? 's' : ''} not added, see why below`);
-          SKIP = `<b>${n} photo${n > 1 ? 's' : ''} not added (marked in red below)</b><ul>${sk.map(x => `<li>${x.n} × ${esc(x.msg)}</li>`).join('')}</ul><p>The AI needs clear, close photos of only you, so your headshots really look like you. Head-and-shoulders selfies work best.</p>`; draw(); } };
+          SKIP = `<b>${n} photo${n > 1 ? 's' : ''} not added (marked in red below)</b><ul>${sk.map(x => `<li>${x.n} × ${esc(x.msg)}</li>`).join('')}${extra.join('')}</ul><p>The AI needs clear, close photos of only you, so your headshots really look like you. Head-and-shoulders selfies work best.</p>`; draw(); } };
       faceDetector();
       $('#fi').onchange = e => { const files = [...e.target.files]; e.target.value = ''; add(files); }; /* reset so the same photos can be picked again */ const d = $('#drop');
       d.ondragover = e => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over'); d.ondrop = e => { e.preventDefault(); d.classList.remove('over'); add(e.dataTransfer.files); };
@@ -147,24 +150,24 @@ async function decode(file) {
   const url = URL.createObjectURL(file);
   try { const img = new Image(); img.decoding = 'async'; img.src = url; await img.decode();
     const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); return c;
-  } catch (_) { throw new PhotoError('type', "Can't open this photo (use JPG or PNG)"); } finally { URL.revokeObjectURL(url); }
+  } catch (_) { throw new PhotoError('type', "Can't open this file: save it as JPG or PNG and try again"); } finally { URL.revokeObjectURL(url); }
 }
 async function shrink(file) { const bmp = await decode(file);
   const W = bmp.width, H = bmp.height; let sx = 0, sy = 0, sw = W, sh = H;
   const fd = await faceDetector();
   if (fd) {
     let faces = []; try { faces = fd.detect(bmp).detections.map(d => d.boundingBox).filter(b => b && b.width > 0).sort((a, b) => b.width * b.height - a.width * a.height); } catch (e) { console.warn(e); }
-    if (!faces.length) throw new PhotoError('noface', 'No clear face found');
+    if (!faces.length) throw new PhotoError('noface', 'No clear face found: use a photo where your face is clearly visible');
     const f = faces[0];
-    if (faces[1] && faces[1].width > f.width * 0.6) throw new PhotoError('group', 'More than one person');
-    if (f.width < 80 || f.width < Math.min(W, H) * 0.1) throw new PhotoError('small', 'Face too small (taken from too far away)');
+    if (faces[1] && faces[1].width > f.width * 0.6) throw new PhotoError('group', 'More than one person: use a photo with only you');
+    if (f.width < 80 || f.width < Math.min(W, H) * 0.1) throw new PhotoError('small', 'Face too small (taken from far away): use a closer, head-and-shoulders selfie');
     // square crop: head and shoulders, face about 40% of the width
     const side = Math.min(W, H, Math.round(f.width * 2.6)), cx = f.originX + f.width / 2, cy = f.originY + f.height * 0.62;
     sw = sh = side; sx = Math.round(Math.max(0, Math.min(W - side, cx - side / 2))); sy = Math.round(Math.max(0, Math.min(H - side, cy - side / 2)));
   }
   const s = Math.min(1, 1024 / Math.max(sw, sh)), c = document.createElement('canvas'); c.width = Math.round(sw * s); c.height = Math.round(sh * s);
   c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
-  const h = ahash(c); if (seen.some(o => o.reduce((n, v, i) => n + (v !== h[i]), 0) < 5)) throw new PhotoError('dup', 'Same photo twice');
+  const h = ahash(c); if (seen.some(o => o.reduce((n, v, i) => n + (v !== h[i]), 0) < 5)) throw new PhotoError('dup', 'Already added: choose a different photo');
   return { data: c.toDataURL('image/jpeg', 0.92), hash: h }; }
 
 // ---------- one order: progress, then the gallery ----------
