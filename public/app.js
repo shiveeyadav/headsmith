@@ -41,7 +41,7 @@ function landing() {
   <section class="sec" id="how"><h2>How it works</h2><p class="lead">A photographer and studio cost $200 or more and take a day. This takes a few minutes of your time.</p>
     <div class="steps"><div class="step"><div class="n">1</div><h3>Upload 8–12 selfies</h3><p>Clear photos of your face from different angles, taken on your phone. No special camera needed.</p></div>
     <div class="step"><div class="n">2</div><h3>Pick your styles</h3><p>Suits, white coats, casual, outdoors, studio backdrops: choose the looks that fit your work.</p></div>
-    <div class="step"><div class="n">3</div><h3>Get your photos</h3><p>We train a small private model of your face and send you your headshots, usually in 15–30 minutes.</p></div></div></section>
+    <div class="step"><div class="n">3</div><h3>Get your photos</h3><p>We train a small private model of your face and send you your headshots, usually in 15–30 minutes. Download the ones you love.</p></div></div></section>
   <section class="sec" style="padding-top:0"><h2>${Object.keys(S).length} styles for every job</h2><p class="lead">From boardroom to bakery. Mix and match as many as your pack allows.</p>
     <div class="styles-g">${Object.entries(S).map(([k, n], i) => `<div class="sty">${art(k, i)}<b>${esc(n)}</b></div>`).join('')}</div></section>
   <section class="sec" id="pricing"><h2>One payment. Photos are yours forever.</h2><p class="lead">No subscription. Use your photos anywhere, including for work.</p>
