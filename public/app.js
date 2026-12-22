@@ -1,0 +1,162 @@
+// Headsmith front end: landing, order wizard (pack → account → selfies → styles → pay), progress, gallery, my orders.
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let token = localStorage.getItem('hs_token'), INFO = null, ORDER = null, pollT = null;
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 2800); }
+async function api(p, o = {}) { const r = await fetch('/api/' + p, { method: o.method || (o.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: o.body ? JSON.stringify(o.body) : undefined });
+  const j = await r.json().catch(() => ({})); if (r.status === 401 && token) { token = null; localStorage.removeItem('hs_token'); } if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong'), { status: r.status }); return j; }
+function go(p) { history.pushState(null, '', p); route(); }
+document.addEventListener('click', e => { const a = e.target.closest('a[data-nav]'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.getAttribute('href')); } });
+addEventListener('popstate', route);
+const LOGO = '<a class="logo" href="/" data-nav><img src="/icon.svg" alt="">Headsmith</a>';
+const cur = n => (INFO.currency === 'gbp' ? '£' : INFO.currency === 'eur' ? '€' : '$') + n;
+// a little drawing for each style (backdrop + outfit colours) until real sample photos are added
+const ART = { corporate: ['#9aa0a8', '#6d737c', '#2f3338'], office: ['#dfe9f3', '#a9bccf', '#1f2f4d'], studiow: ['#ffffff', '#e8e8e8', '#22252b'], studiob: ['#2a2a2a', '#050505', '#111'], outdoor: ['#a8d08d', '#557a3d', '#b89b72'], city: ['#c9c3bb', '#7d756c', '#b48a5a'],
+  startup: ['#e8dccb', '#a8b49a', '#3d4e5c'], doctor: ['#e9f2f7', '#b8cfdc', '#f4f6f8'], lawyer: ['#8a6a4a', '#3c2a1c', '#1d2230'], estate: ['#f2efe9', '#c7c2b8', '#34495e'], creative: ['#f7b267', '#f25f5c', '#4a6fa5'], cafe: ['#c08b5c', '#5e3b24', '#8c6d5a'],
+  library: ['#9c6b3c', '#4a2f1a', '#6b5b4b'], beige: ['#efe2cf', '#d6c1a3', '#efe7dc'], blue: ['#26406b', '#14233d', '#b9bec6'], terrace: ['#f6b28b', '#6a7fa8', '#e9e0d2'], conference: ['#3b2f63', '#120e24', '#2c3e50'], linkedin: ['#eef0f3', '#c9ced6', '#2b3a55'], chef: ['#d9d6d0', '#8f8a82', '#fafafa'], fitness: ['#9fd3c7', '#385170', '#1f6f8b'] };
+const SKIN = ['#e6b89c', '#c68863', '#8d5a3b', '#f1c9a5', '#a86f4c'];
+const art = (k, i = 0) => { const [a, b, o] = ART[k] || ['#ccc', '#999', '#333'], s = SKIN[i % SKIN.length], g = 'g' + k + i;
+  return `<svg viewBox="0 0 120 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><radialGradient id="${g}" cx=".5" cy=".35" r=".8"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></radialGradient></defs><rect width="120" height="160" fill="url(#${g})"/>
+    <path d="M18 160c2-30 18-44 42-44s40 14 42 44z" fill="${o}"/><path d="M50 104h20v16c-3 6-17 6-20 0z" fill="${s}"/><ellipse cx="60" cy="76" rx="19" ry="24" fill="${s}"/><path d="M41 72c0-18 9-28 19-28s19 10 19 28c-3-9-10-14-19-14s-16 5-19 14z" fill="#2b1d14" opacity=".85"/></svg>`; };
+
+async function route() {
+  clearTimeout(pollT); const p = location.pathname; window.scrollTo(0, 0);
+  if (!INFO) INFO = await api('info');
+  let m;
+  if (p === '/start') return wizard();
+  if ((m = p.match(/^\/order\/(\w+)$/))) return orderPage(m[1]);
+  if (p === '/account') return account();
+  if (p === '/login') return loginPage();
+  return landing();
+}
+
+function header(dark) { return `<header class="${dark ? 'dark-top' : ''}"><div class="top">${LOGO}<nav><a class="l" href="/#how">How it works</a><a class="l" href="/#pricing">Pricing</a>${token ? '<a class="btn sm" href="/account" data-nav>My photos</a>' : '<a class="btn sm" href="/login" data-nav>Sign in</a>'}<a class="btn sm gold" href="/start" data-nav>Get your headshots</a></nav></div></header>`; }
+
+function landing() {
+  const P = INFO.packs, S = INFO.styles, show = ['corporate', 'office', 'outdoor', 'studiob', 'doctor', 'cafe'];
+  $('#view').innerHTML = `${header(true)}<section class="hero"><div class="hero-in"><div><h1>Professional headshots, <em>without the photoshoot</em></h1>
+    <p>Upload a few selfies. Our AI learns your face and makes studio-quality photos of you for LinkedIn, your CV, your team page and your website.</p>
+    <a class="btn gold big" href="/start" data-nav>Get your headshots</a><div class="facts"><div><b>${P.starter.photos}–${P.exec.photos}</b><span>photos of you</span></div><div><b>${Object.keys(S).length}</b><span>styles to choose from</span></div><div><b>from ${cur(P.starter.price)}</b><span>one payment, no subscription</span></div></div></div>
+    <div class="sheet">${show.map((k, i) => `<div class="shot">${art(k, i)}<span>${esc(S[k])}</span></div>`).join('')}</div></div></section>
+  <section class="sec" id="how"><h2>How it works</h2><p class="lead">A photographer and studio cost $200 or more and take a day. This takes a few minutes of your time.</p>
+    <div class="steps"><div class="step"><div class="n">1</div><h3>Upload 8–12 selfies</h3><p>Clear photos of your face from different angles, taken on your phone. No special camera needed.</p></div>
+    <div class="step"><div class="n">2</div><h3>Pick your styles</h3><p>Suits, white coats, casual, outdoors, studio backdrops: choose the looks that fit your work.</p></div>
+    <div class="step"><div class="n">3</div><h3>Get your photos</h3><p>We train a small private model of your face and send you your headshots in about an hour. Download the ones you love.</p></div></div></section>
+  <section class="sec" style="padding-top:0"><h2>${Object.keys(S).length} styles for every job</h2><p class="lead">From boardroom to bakery. Mix and match as many as your pack allows.</p>
+    <div class="styles-g">${Object.entries(S).map(([k, n], i) => `<div class="sty">${art(k, i)}<b>${esc(n)}</b></div>`).join('')}</div></section>
+  <section class="sec" id="pricing"><h2>One payment. Photos are yours forever.</h2><p class="lead">No subscription. Use your photos anywhere, including for work.</p>
+    <div class="packs">${Object.entries(P).map(([k, x]) => `<div class="pk ${x.popular ? 'pop' : ''}">${x.popular ? '<span class="tag">Most popular</span>' : ''}<h3>${x.name}</h3><div class="amt">${cur(x.price)}<small> once</small></div>
+      <ul><li>${x.photos} headshots</li><li>${x.styles} styles</li><li>Usually ready within an hour</li><li>High-resolution downloads</li><li>Full rights to use them</li></ul><a class="btn ${x.popular ? 'dark' : ''}" href="/start?pack=${k}" data-nav>Choose ${x.name}</a></div>`).join('')}</div>
+    <div class="trust"><span>🔒 Your selfies are deleted 7 days after your photos are ready</span><span>💳 Secure payment with Stripe</span><span>🧑‍🎨 Your face model is private to you</span></div></section>
+  <section class="sec faq"><h2>Questions</h2>
+    <details><summary>What selfies should I upload?</summary><p>8 to 12 recent photos where your face is clear: different angles, different backgrounds, good light, no sunglasses or hats, only you in the photo. The better the selfies, the better the headshots.</p></details>
+    <details><summary>Will they really look like me?</summary><p>We train a private model on your photos, so the headshots keep your face. Not every photo will be perfect, which is why you get dozens to choose from.</p></details>
+    <details><summary>How long does it take?</summary><p>Usually about an hour, depending on your pack. You can close the page: your photos will be waiting in "My photos".</p></details>
+    <details><summary>What happens to my photos?</summary><p>Your selfies are only used to make your headshots and are deleted 7 days after your photos are ready. We never use them for anything else.</p></details>
+    <details><summary>Can I use the photos for work?</summary><p>Yes. They are yours: LinkedIn, CV, company website, press, print.</p></details></section>
+  <footer class="foot">© ${new Date().getFullYear()} Headsmith · Made by Saint Michael Web Services Limited</footer>`;
+}
+
+function authBox(after) {
+  return `<div class="card auth-in" style="max-width:440px"><h3 style="font-size:20px" id="atitle">Create your account</h3><p class="dim small">So you can come back to your photos any time.</p>
+    <label for="ae">Email</label><input id="ae" type="email" autocomplete="email"><label for="ap">Password</label><input id="ap" type="password" autocomplete="new-password" placeholder="At least 8 characters">
+    <div class="err hidden" id="aerr"></div><button class="btn dark" id="ago" style="width:100%;margin-top:16px">Continue</button><p class="small dim" style="margin-top:12px;text-align:center"><a href="#" id="asw">I already have an account</a></p></div>`;
+}
+function bindAuth(done) { let up = true;
+  $('#asw').onclick = e => { e.preventDefault(); up = !up; $('#atitle').textContent = up ? 'Create your account' : 'Sign in'; $('#asw').textContent = up ? 'I already have an account' : 'I need a new account'; $('#ap').autocomplete = up ? 'new-password' : 'current-password'; };
+  $('#ago').onclick = async () => { $('#ago').disabled = true; try { const j = await api(up ? 'register' : 'login', { body: { email: $('#ae').value, password: $('#ap').value } }); token = j.token; localStorage.setItem('hs_token', token); done(); } catch (e) { $('#aerr').textContent = e.message; $('#aerr').classList.remove('hidden'); $('#ago').disabled = false; } }; }
+function loginPage() { $('#view').innerHTML = `${header()}<div class="wiz"><h1>Sign in</h1><p class="lead">See your headshots.</p>${authBox()}</div>`; bindAuth(() => go('/account')); $('#asw').click(); }
+
+// ---------- wizard ----------
+async function wizard() {
+  const want = new URLSearchParams(location.search).get('pack');
+  let step = token ? 2 : 0, pack = INFO.packs[want] ? want : (ORDER && ORDER.pack) || 'pro';
+  const steps = ['Pack', 'Account', 'Selfies', 'Styles', 'Pay'];
+  const frame = (h, foot) => { $('#view').innerHTML = `${header()}<div class="wiz"><div class="prog">${steps.map((s, i) => `<i class="${i <= step ? 'on' : ''}" title="${s}"></i>`).join('')}</div>${h}</div>${foot ? `<div class="bar"><div class="bar-in">${foot}</div></div>` : ''}`; };
+  const ensure = async () => { if (!ORDER || ORDER.status !== 'draft') ORDER = (await api('orders', { body: { pack } })).order; else if (ORDER.pack !== pack) ORDER = (await api('orders/' + ORDER.id, { method: 'PUT', body: { pack } })).order; };
+  const draw = async () => {
+    if (step === 0) { frame(`<h1>Choose your pack</h1><p class="lead">One payment. You can change it before paying.</p><div class="choose">${Object.entries(INFO.packs).map(([k, x]) => `<button class="ch ${k === pack ? 'on' : ''}" data-pk="${k}"><b>${x.name}</b>${x.popular ? ' <span class="pill">Popular</span>' : ''}<div class="p">${cur(x.price)}</div><span class="dim small">${x.photos} photos · ${x.styles} styles</span></button>`).join('')}</div>`,
+        `<span class="dim">${INFO.packs[pack].name}: ${INFO.packs[pack].photos} headshots</span><button class="btn dark" id="nx">Continue</button>`);
+      $$('[data-pk]').forEach(b => b.onclick = () => { pack = b.dataset.pk; draw(); }); $('#nx').onclick = async () => { step = token ? 2 : 1; if (token) await ensure(); draw(); }; return; }
+    if (step === 1) { frame(`<h1>Your account</h1><p class="lead">We'll keep your photos here for you.</p>${authBox()}`); bindAuth(async () => { await ensure(); step = 2; draw(); }); return; }
+    await ensure();
+    if (step === 2) { const n = ORDER.photos;
+      frame(`<h1>Upload your selfies</h1><p class="lead">8–12 photos is best. At least 6. Only you in each photo.</p>
+        <div class="tips"><div class="tip good"><b>✓ Good selfies</b><ul><li>Face clearly visible, in focus</li><li>Different angles and places</li><li>Natural daylight</li><li>Recent photos</li></ul></div><div class="tip bad"><b>✕ Avoid</b><ul><li>Sunglasses, hats, masks</li><li>Other people in the photo</li><li>Heavy filters</li><li>Blurry or dark photos</li></ul></div></div>
+        <label class="drop" id="drop"><input type="file" id="fi" accept="image/*" multiple hidden><b style="font-size:18px">📷 Choose photos</b><p class="dim small">or drag them here · JPG, PNG or HEIC from your phone</p></label>
+        <div class="thumbs" id="ths">${ORDER.thumbs.map((t, i) => `<div class="th"><img src="${t}" alt="Selfie ${i + 1}"><button data-rm="${i}" aria-label="Remove photo">✕</button></div>`).join('')}</div>
+        <div class="count"><span id="cnt">${n} photo${n === 1 ? '' : 's'}</span><div class="meter"><i style="width:${Math.min(100, n / 10 * 100)}%"></i></div><span class="dim small">${n >= 8 ? 'Great' : n >= 6 ? 'Enough, more is better' : `${6 - n} more needed`}</span></div>`,
+        `<button class="btn" id="bk">Back</button><span class="dim"></span><button class="btn dark" id="nx" ${n >= 6 ? '' : 'disabled'}>Continue</button>`);
+      const add = async files => { const list = [...files].filter(f => /^image\//.test(f.type) || /\.heic$/i.test(f.name)).slice(0, 20 - ORDER.photos);
+        for (const f of list) { const ph = document.createElement('div'); ph.className = 'th up'; $('#ths').appendChild(ph);
+          try { const data = await shrink(f); ORDER = (await api(`orders/${ORDER.id}/photos`, { body: { data } })).order; } catch (e) { toast(e.message || 'That photo could not be read'); } }
+        draw(); };
+      $('#fi').onchange = e => add(e.target.files); const d = $('#drop');
+      d.ondragover = e => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over'); d.ondrop = e => { e.preventDefault(); d.classList.remove('over'); add(e.dataTransfer.files); };
+      $$('[data-rm]').forEach(b => b.onclick = async () => { ORDER = (await api(`orders/${ORDER.id}/photos/${b.dataset.rm}`, { method: 'DELETE' })).order; draw(); });
+      $('#bk').onclick = () => { step = 0; draw(); }; $('#nx').onclick = () => { step = 3; draw(); }; return; }
+    if (step === 3) { const max = INFO.packs[ORDER.pack].styles, picked = ORDER.styles;
+      frame(`<h1>Pick your styles</h1><p class="lead">Who is in the photos, and up to ${max} looks.</p>
+        <div class="who">${[['man', 'A man'], ['woman', 'A woman'], ['person', 'Prefer not to say']].map(([k, n]) => `<button class="${ORDER.gender === k ? 'on' : ''}" data-g="${k}">${n}</button>`).join('')}</div>
+        <div class="styles-g">${Object.entries(INFO.styles).map(([k, n], i) => `<button class="sty ${picked.includes(k) ? 'on' : ''}" data-s="${k}" aria-pressed="${picked.includes(k)}">${art(k, i)}<b>${esc(n)}</b><span class="ck">✓</span></button>`).join('')}</div>`,
+        `<button class="btn" id="bk">Back</button><span class="dim">${picked.length} of ${max} styles</span><button class="btn dark" id="nx" ${picked.length && ORDER.gender ? '' : 'disabled'}>Continue</button>`);
+      $$('[data-g]').forEach(b => b.onclick = async () => { ORDER = (await api('orders/' + ORDER.id, { method: 'PUT', body: { gender: b.dataset.g } })).order; draw(); });
+      $$('[data-s]').forEach(b => b.onclick = async () => { const k = b.dataset.s, s = ORDER.styles.includes(k) ? ORDER.styles.filter(x => x !== k) : [...ORDER.styles, k];
+        if (s.length > max) return toast(`Your ${INFO.packs[ORDER.pack].name} pack has ${max} styles. Pick a bigger pack for more.`); ORDER = (await api('orders/' + ORDER.id, { method: 'PUT', body: { styles: s } })).order; draw(); });
+      $('#bk').onclick = () => { step = 2; draw(); }; $('#nx').onclick = () => { step = 4; draw(); }; return; }
+    if (step === 4) { const pk = INFO.packs[ORDER.pack];
+      frame(`<h1>Ready when you are</h1><p class="lead">Check your order. Your photos start as soon as you've paid.</p>
+        <div class="card"><div class="sum"><div><span>${pk.name} pack</span><span>${pk.photos} headshots</span></div><div><span>Selfies</span><span>${ORDER.photos}</span></div><div><span>Styles</span><span>${ORDER.styles.map(s => esc(INFO.styles[s])).join(', ')}</span></div><div><span>Ready</span><span>usually within an hour</span></div><div><span>Total</span><span>${cur(pk.price)}</span></div></div></div>
+        <p class="dim small" style="margin-top:14px">🔒 Your selfies are only used for your headshots and are deleted 7 days after they're ready.</p>`,
+        `<button class="btn" id="bk">Back</button><span class="dim">One payment, no subscription</span><button class="btn gold" id="pay">Pay ${cur(pk.price)} and start</button>`);
+      $('#bk').onclick = () => { step = 3; draw(); };
+      $('#pay').onclick = async () => { $('#pay').disabled = true; $('#pay').textContent = 'Opening secure payment…'; try { const j = await api(`orders/${ORDER.id}/checkout`, { body: {} }); if (j.url.startsWith('/')) go(j.url); else location.href = j.url; } catch (e) { toast(e.message); $('#pay').disabled = false; $('#pay').textContent = `Pay ${cur(pk.price)} and start`; } }; }
+  };
+  if (token) { try { const o = (await api('orders')).orders.find(x => x.status === 'draft'); if (o) { ORDER = o; if (!want) pack = o.pack; step = o.photos >= 6 ? (o.styles.length && o.gender ? 4 : 3) : 2; } } catch (_) { step = 0; } if (want) step = Math.min(step, 2); }
+  draw();
+}
+// phones give big photos: make them 1024px JPEGs before sending
+async function shrink(file) { const bmp = await createImageBitmap(file).catch(() => { throw new Error('That photo type could not be read. Try a JPG or PNG.'); });
+  const s = Math.min(1, 1024 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.9); }
+
+// ---------- one order: progress, then the gallery ----------
+async function orderPage(oid) {
+  if (!token) return go('/login');
+  const paid = new URLSearchParams(location.search).get('paid');
+  if (paid) { try { await api(`orders/${oid}/confirm`, { body: { session: paid } }); } catch (e) { toast(e.message); } history.replaceState(null, '', '/order/' + oid); }
+  let o; try { o = (await api('orders/' + oid)).order; } catch (e) { toast(e.message); return go('/account'); }
+  if (o.status === 'draft') return go('/start');
+  if (o.status !== 'done') {
+    const ph = ['paid', 'training', 'generating'], at = Math.max(0, ph.indexOf(o.status)), C = 2 * Math.PI * 64;
+    $('#view').innerHTML = `${header()}<div class="wiz making">${o.status === 'failed' ? `<h1>Something went wrong</h1><p class="lead">${esc(o.error)}</p><a class="btn dark" href="/account" data-nav>My photos</a>` : `
+      <div class="ring"><svg width="150" height="150"><circle cx="75" cy="75" r="64" stroke="#e4e6ea" stroke-width="10" fill="none"/><circle cx="75" cy="75" r="64" stroke="#0e1116" stroke-width="10" fill="none" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - o.progress / 100)}"/></svg><b>${o.progress}%</b></div>
+      <h1>${o.status === 'generating' ? 'Making your headshots' : 'Learning your face'}</h1><p class="lead">This usually takes under an hour. You can close this page: your photos will be in "My photos", and this page updates by itself.</p>
+      <div class="phases">${['Payment received', 'Learning your face', 'Making your photos'].map((t, i) => `<span class="${i < at ? 'done' : i === at ? 'on' : ''}">${i < at ? '✓ ' : ''}${t}</span>`).join('')}</div>
+      <div class="thumbs" style="max-width:520px;margin:20px auto 0">${o.thumbs.slice(0, 8).map(t => `<div class="th"><img src="${t}" alt=""></div>`).join('')}</div>`}</div>`;
+    if (o.status !== 'failed') pollT = setTimeout(() => location.pathname === '/order/' + oid && orderPage(oid), 4000); return;
+  }
+  let filter = 'all';
+  const draw = () => { const list = o.results.filter(r => filter === 'all' || (filter === 'fav' ? r.fav : r.style === filter)), favs = o.results.filter(r => r.fav).length;
+    $('#view').innerHTML = `${header()}<div class="wiz" style="max-width:1180px"><h1>Your headshots are ready 🎉</h1><p class="lead">${o.results.length} photos. Tap ☆ to keep your favourites, ⬇ to download.</p>
+      ${o.demo ? '<div class="demo-note"><b>Demo mode:</b> the AI isn\'t switched on here yet, so this gallery shows your own selfies. With the AI key set, these are your new headshots.</div>' : ''}
+      <div class="filters"><button class="${filter === 'all' ? 'on' : ''}" data-f="all">All ${o.results.length}</button><button class="${filter === 'fav' ? 'on' : ''}" data-f="fav">☆ Favourites ${favs}</button>${o.styles.map(s => `<button class="${filter === s ? 'on' : ''}" data-f="${s}">${esc(INFO.styles[s])}</button>`).join('')}
+        <span style="margin-left:auto"></span><button class="btn sm" id="dla" ${list.length ? '' : 'disabled'}>⬇ Download ${filter === 'all' ? 'all' : 'these'}</button></div>
+      <div class="gal">${list.map(r => `<div class="gi"><img src="${r.url}" alt="Headshot, ${esc(INFO.styles[r.style])}" loading="lazy" data-z="${r.url}"><div class="acts"><button class="${r.fav ? 'on' : ''}" data-fv="${r.url}" aria-label="Favourite">${r.fav ? '★' : '☆'}</button><a href="${r.url}?dl=1" download aria-label="Download">⬇</a></div></div>`).join('') || '<p class="dim">No photos here yet.</p>'}</div></div>`;
+    $$('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; draw(); });
+    $$('[data-fv]').forEach(b => b.onclick = async () => { o = (await api(`orders/${o.id}/fav`, { body: { url: b.dataset.fv } })).order; draw(); });
+    $$('[data-z]').forEach(im => im.onclick = () => { const d = document.createElement('div'); d.className = 'lb'; d.innerHTML = `<img src="${im.dataset.z}" alt=""><button class="x" aria-label="Close">✕</button>`; d.onclick = () => d.remove(); document.body.appendChild(d); });
+    $('#dla').onclick = async () => { for (const r of list) { const a = document.createElement('a'); a.href = r.url + '?dl=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); await new Promise(x => setTimeout(x, 350)); } }; };
+  draw();
+}
+
+async function account() {
+  if (!token) return go('/login');
+  let j; try { j = await api('orders'); } catch (e) { return go('/login'); }
+  const L = { draft: 'Not paid yet', paid: 'Starting', training: 'Learning your face', generating: 'Making photos', done: 'Ready', failed: 'Needs attention' };
+  $('#view').innerHTML = `${header()}<div class="wiz"><h1>My photos</h1><p class="lead">${esc(j.email)} · <a href="#" id="lo">Sign out</a></p>
+    <div class="orders">${j.orders.map(o => `<a class="ord" href="${o.status === 'draft' ? '/start' : '/order/' + o.id}" data-nav>${o.results[0] ? `<img src="${o.results[0].url}" alt="">` : o.thumbs[0] ? `<img src="${o.thumbs[0]}" alt="">` : '<img alt="">'}<span><b>${INFO.packs[o.pack].name} pack</b><br><span class="dim small">${new Date(o.created).toLocaleDateString()} · ${o.results.length ? o.results.length + ' photos' : o.photos + ' selfies'}</span></span><span class="pill ${o.status === 'done' ? 'ok' : ''}" style="margin-left:auto">${L[o.status]}</span></a>`).join('') || '<div class="card"><p>No headshots yet.</p><br><a class="btn gold" href="/start" data-nav>Get your headshots</a></div>'}</div></div>`;
+  $('#lo').onclick = async e => { e.preventDefault(); await api('logout', { body: {} }).catch(() => {}); token = null; localStorage.removeItem('hs_token'); go('/'); };
+}
+
+route();

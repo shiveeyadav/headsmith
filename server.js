@@ -1,0 +1,180 @@
+// Headsmith — professional AI headshots from your selfies, like Aragon / HeadshotPro.
+// A customer uploads 8–12 selfies, picks a pack and styles, pays once; a small personal model of their face is trained
+// on fal.ai and then used to make studio-quality headshots in every chosen style. Zero dependencies: Node 18+.
+//
+//   PUBLIC_URL          public address, e.g. https://headsmith.shipvolta.com (fal downloads the selfies zip from here)
+//   FAL_KEY             fal.ai key (training + generation). Without it the app runs in demo mode (no AI, no cost).
+//   STRIPE_SECRET_KEY   one-time payments with Stripe Checkout; CURRENCY (default usd)
+//   FREE_ORDERS=1       skip payment (for testing)
+const http = require('http'), crypto = require('crypto'), fs = require('fs'), path = require('path'), zlib = require('zlib');
+const PORT = process.env.PORT || 3000, DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data'), PUB = path.join(__dirname, 'public');
+const UP = path.join(DATA_DIR, 'up'), OUT = path.join(DATA_DIR, 'out'); for (const d of [DATA_DIR, UP, OUT]) fs.mkdirSync(d, { recursive: true });
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, ''), FAL = process.env.FAL_KEY || '', STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
+const FREE = process.env.FREE_ORDERS === '1', FAL_API = process.env.FAL_API || 'https://queue.fal.run/';
+
+const PACKS = { starter: { name: 'Starter', price: 29, photos: 40, styles: 4 }, pro: { name: 'Professional', price: 39, photos: 100, styles: 10 , popular: true }, exec: { name: 'Executive', price: 59, photos: 200, styles: 20 } };
+// each style: what to wear and where, written for the image model
+const STYLES = {
+  corporate: ['Corporate grey', 'wearing a tailored charcoal suit, plain soft grey studio backdrop, classic corporate headshot lighting'],
+  office: ['Bright office', 'wearing a smart navy blazer, modern bright office with large windows softly blurred behind'],
+  studiow: ['Studio white', 'wearing a crisp white shirt and dark jacket, clean pure white studio background, high-key light'],
+  studiob: ['Studio black', 'wearing a black turtleneck, deep black studio background, dramatic rim light'],
+  outdoor: ['Outdoor park', 'wearing a light smart-casual jacket, green park with soft bokeh behind, golden hour light'],
+  city: ['City street', 'wearing a camel coat, elegant city street softly blurred behind, overcast flattering light'],
+  startup: ['Tech startup', 'wearing a plain t-shirt under an open overshirt, modern startup office with plants and wood, natural light'],
+  doctor: ['Doctor', 'wearing a white medical coat over a light blue shirt, bright clinic corridor softly blurred behind'],
+  lawyer: ['Lawyer', 'wearing a dark suit and tie, wooden bookshelf with law books softly blurred behind, warm light'],
+  estate: ['Real estate', 'wearing a smart blazer, bright modern living room with large windows softly blurred behind'],
+  creative: ['Creative', 'wearing a stylish denim jacket, colourful painted studio wall behind, soft daylight'],
+  cafe: ['Casual café', 'wearing a knit sweater, cosy café interior softly blurred behind, warm window light'],
+  library: ['Library', 'wearing a cardigan over a collared shirt, library shelves softly blurred behind, warm light'],
+  beige: ['Warm beige', 'wearing a cream knit top, warm beige seamless studio backdrop, soft beauty light'],
+  blue: ['Navy backdrop', 'wearing a light grey suit, deep navy blue studio backdrop, classic headshot light'],
+  terrace: ['Rooftop terrace', 'wearing a linen shirt, rooftop terrace with city skyline softly blurred, sunset light'],
+  conference: ['Speaker', 'wearing a smart blazer, conference stage with soft lights blurred behind, event photography'],
+  linkedin: ['LinkedIn classic', 'wearing a smart shirt and blazer, soft gradient light-grey backdrop, friendly approachable expression'],
+  chef: ['Chef', 'wearing a white chef jacket, professional restaurant kitchen softly blurred behind'],
+  fitness: ['Fitness coach', 'wearing a fitted athletic top, bright modern gym softly blurred behind, energetic light'],
+};
+
+// ---------- storage ----------
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+let db = { users: {}, sessions: {}, orders: {} };
+try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (_) {}
+let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); }, 150); };
+const hash = (pw, salt = crypto.randomBytes(16).toString('hex')) => salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
+const checkPw = (pw, h) => { const [salt, x] = String(h).split(':'); if (!salt || !x) return false; return crypto.timingSafeEqual(Buffer.from(x, 'hex'), Buffer.from(crypto.scryptSync(pw, salt, 32).toString('hex'), 'hex')); };
+const id = (n = 9) => crypto.randomBytes(n).toString('base64url').replace(/[-_]/g, 'x');
+const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, n);
+
+// ---------- a stored (no compression) zip, enough for fal to read the selfies ----------
+const CRC = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } return t; })();
+const crc32 = b => { let c = -1; for (const x of b) c = CRC[(c ^ x) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+function zip(files) { const parts = [], central = []; let off = 0;
+  for (const { name, data } of files) { const nm = Buffer.from(name), c = crc32(data), h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt32LE(c, 14); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(nm.length, 26);
+    parts.push(h, nm, data); const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt32LE(c, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(data.length, 24); ch.writeUInt16LE(nm.length, 28); ch.writeUInt32LE(off, 42); central.push(ch, nm); off += 30 + nm.length + data.length; }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cd, end]); }
+
+// ---------- fal ----------
+async function falRun(model, input, onStatus) {
+  const r = await fetch(FAL_API + model, { method: 'POST', headers: { Authorization: 'Key ' + FAL, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  const j = await r.json(); if (!r.ok) throw new Error((j.detail && JSON.stringify(j.detail).slice(0, 200)) || 'AI service error');
+  for (let i = 0; i < 1200; i++) { await new Promise(ok => setTimeout(ok, i < 5 ? 3000 : 6000));
+    const s = await (await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } })).json(); onStatus && onStatus(s);
+    if (s.status === 'COMPLETED') { const o = await fetch(j.response_url, { headers: { Authorization: 'Key ' + FAL } }); const out = await o.json(); if (!o.ok) throw new Error('AI job failed'); return out; }
+    if (s.status === 'FAILED' || s.error) throw new Error('AI job failed'); }
+  throw new Error('AI job took too long');
+}
+const WORD = { man: 'man', woman: 'woman', person: 'person' };
+async function runOrder(o) {
+  if (o.running) return; o.running = true; const pack = PACKS[o.pack], per = Math.ceil(pack.photos / o.styles.length);
+  const step = (status, extra = {}) => { Object.assign(o, { status, ...extra, updated: Date.now() }); save(); };
+  try {
+    const dir = path.join(OUT, o.id); fs.mkdirSync(dir, { recursive: true });
+    if (!FAL) { // demo: no AI, the result gallery is built from the customer's own photos so the whole flow can be tried
+      step('training', { progress: 10 }); await new Promise(r => setTimeout(r, 1200)); step('generating', { progress: 40 });
+      const ups = o.photos; o.results = [];
+      for (let k = 0; k < Math.min(pack.photos, 12); k++) { const src = path.join(UP, o.id, ups[k % ups.length]), name = `r${k}.jpg`; fs.copyFileSync(src, path.join(dir, name)); o.results.push({ file: name, style: o.styles[k % o.styles.length] }); }
+      return step('done', { progress: 100, finished: Date.now(), demo: true });
+    }
+    if (!o.lora) {
+      step('training', { progress: 5 });
+      const t = await falRun('fal-ai/flux-lora-fast-training', { images_data_url: `${PUBLIC_URL}/zip/${o.id}/${o.zipKey}.zip`, trigger_word: 'TOK', create_masks: true, steps: 1000, is_style: false },
+        s => { if (s.status === 'IN_PROGRESS' && o.progress < 45) { o.progress += 1; save(); } });
+      if (!t.diffusers_lora_file || !t.diffusers_lora_file.url) throw new Error('Training gave no model');
+      o.lora = t.diffusers_lora_file.url; step('generating', { progress: 50 });
+    }
+    o.results = o.results || [];
+    for (const st of o.styles) {
+      let have = o.results.filter(r => r.style === st).length;
+      while (have < per && o.results.length < pack.photos) {
+        const n = Math.min(4, per - have), prompt = `professional headshot photo of TOK ${WORD[o.gender] || 'person'}, ${STYLES[st][1]}, head and shoulders, looking at the camera, natural confident smile, sharp focus on the eyes, realistic skin texture, shot on a full-frame camera with an 85mm lens, photorealistic`;
+        const g = await falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: 'portrait_4_3', num_inference_steps: 28, guidance_scale: 3.5, num_images: n, enable_safety_checker: true, output_format: 'jpeg' });
+        for (const im of g.images || []) { const buf = Buffer.from(await (await fetch(im.url)).arrayBuffer()), name = `r${o.results.length}.jpg`; fs.writeFileSync(path.join(dir, name), buf); o.results.push({ file: name, style: st }); }
+        have += n; o.progress = 50 + Math.round(o.results.length / pack.photos * 50); save();
+      }
+    }
+    step('done', { progress: 100, finished: Date.now() });
+  } catch (e) { console.error('order', o.id, e.message); step('failed', { error: 'Something went wrong while making your photos. We have been told and will fix it, or refund you.' }); }
+  finally { o.running = false; save(); }
+}
+// pick up paid orders that were running when the server restarted
+setTimeout(() => { for (const o of Object.values(db.orders)) if (['paid', 'training', 'generating'].includes(o.status)) { o.running = false; runOrder(o); } }, 2000);
+// privacy: selfies are deleted 7 days after the photos are ready
+setInterval(() => { for (const o of Object.values(db.orders)) if (o.finished && Date.now() - o.finished > 7 * 864e5 && o.photos.length) { fs.rmSync(path.join(UP, o.id), { recursive: true, force: true }); o.photos = []; save(); } }, 36e5);
+
+async function stripe(p, form) { const r = await fetch((process.env.STRIPE_API || 'https://api.stripe.com/v1/') + p, { method: form ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + STRIPE, ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}) }, body: form ? new URLSearchParams(form) : undefined });
+  const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'Payment provider error'); return j; }
+
+// ---------- http ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+const base = req => PUBLIC_URL || ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host);
+const rate = new Map(); const limited = (k, max, ms) => { const a = (rate.get(k) || []).filter(t => Date.now() - t < ms); if (a.length >= max) return true; a.push(Date.now()); rate.set(k, a); return false; };
+const pubOrder = o => ({ id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
+  results: (o.results || []).map(r => ({ url: `/img/${o.id}/${r.file}`, style: r.style, fav: !!r.fav })), thumbs: o.photos.slice(0, 12).map(f => `/up/${o.id}/${f}`) });
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x'), p = url.pathname, ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0].trim();
+  try {
+    let m;
+    // results and selfies: only reachable with the order's long random id (and the selfie zip with its own key, for fal)
+    if ((m = p.match(/^\/(img|up)\/([\w]+)\/(r?\d+\.jpg|[\w]+\.jpg)$/))) { const o = db.orders[m[2]]; const f = path.join(m[1] === 'img' ? OUT : UP, m[2], m[3]);
+      if (!o || !fs.existsSync(f)) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400', ...(url.searchParams.get('dl') ? { 'Content-Disposition': `attachment; filename="headshot-${m[3]}"` } : {}) }); return fs.createReadStream(f).pipe(res); }
+    if ((m = p.match(/^\/zip\/([\w]+)\/([\w]+)\.zip$/))) { const o = db.orders[m[1]]; if (!o || o.zipKey !== m[2] || !o.photos.length) { res.writeHead(404); return res.end(); }
+      const files = o.photos.map((f, i) => ({ name: `photo${i + 1}.jpg`, data: fs.readFileSync(path.join(UP, o.id, f)) })); const z = zip(files); res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': z.length }); return res.end(z); }
+
+    if (p.startsWith('/api/')) {
+      let raw = ''; for await (const c of req) { raw += c; if (raw.length > 8e6) return send(res, 413, { error: 'That photo is too big.' }); }
+      let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
+      const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
+      const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
+      if (M('GET', '/api/info')) return send(res, 200, { packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      if (M('POST', '/api/register') || M('POST', '/api/login')) {
+        if (limited('auth:' + ip, 20, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
+        const email = clean(b.email, 120).toLowerCase(), pw = String(b.password || '');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email.' });
+        if (p === '/api/register') { if (pw.length < 8) return send(res, 400, { error: 'Use at least 8 characters for your password.' }); if (db.users[email]) return send(res, 409, { error: 'That email already has an account. Sign in instead.' }); db.users[email] = { email, pw: hash(pw), created: Date.now() }; }
+        else if (!db.users[email] || !checkPw(pw, db.users[email].pw)) return send(res, 401, { error: 'Wrong email or password.' });
+        const t = id(24); db.sessions[t] = { user: email, at: Date.now() }; save(); return send(res, 200, { token: t, user: { email } });
+      }
+      if (!me) return send(res, 401, { error: 'Please sign in.' });
+      const own = oid => { const o = db.orders[oid]; return o && o.user === me.email ? o : null; };
+      if (M('GET', '/api/orders')) return send(res, 200, { orders: Object.values(db.orders).filter(o => o.user === me.email).sort((a, c) => c.created - a.created).map(pubOrder), email: me.email });
+      if (M('POST', '/api/orders')) { const pack = PACKS[b.pack] ? b.pack : 'pro'; const draft = Object.values(db.orders).find(o => o.user === me.email && o.status === 'draft');
+        if (draft) { draft.pack = pack; save(); return send(res, 200, { order: pubOrder(draft) }); }
+        const o = { id: id(12), zipKey: id(12), user: me.email, pack, styles: [], gender: '', photos: [], status: 'draft', created: Date.now() }; db.orders[o.id] = o; save(); return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('GET', /^\/api\/orders\/(\w+)$/))) { const o = own(m[1]); return o ? send(res, 200, { order: pubOrder(o) }) : send(res, 404, { error: 'Not found' }); }
+      if ((m = M('PUT', /^\/api\/orders\/(\w+)$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'This order is already paid.' });
+        if (b.pack && PACKS[b.pack]) { o.pack = b.pack; o.styles = o.styles.slice(0, PACKS[b.pack].styles); }
+        if (Array.isArray(b.styles)) o.styles = [...new Set(b.styles.filter(x => STYLES[x]))].slice(0, PACKS[o.pack].styles);
+        if (b.gender !== undefined) o.gender = WORD[b.gender] ? b.gender : ''; save(); return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/photos$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'This order is already paid.' });
+        if (o.photos.length >= 20) return send(res, 400, { error: 'Up to 20 photos.' });
+        const data = String(b.data || '').replace(/^data:image\/jpeg;base64,/, ''), buf = Buffer.from(data, 'base64');
+        if (buf.length < 8000 || buf[0] !== 0xff || buf[1] !== 0xd8) return send(res, 400, { error: 'That photo could not be read. Try another one.' });
+        const dir = path.join(UP, o.id); fs.mkdirSync(dir, { recursive: true }); const name = id(6) + '.jpg'; fs.writeFileSync(path.join(dir, name), buf); o.photos.push(name); save(); return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('DELETE', /^\/api\/orders\/(\w+)\/photos\/(\d+)$/))) { const o = own(m[1]); if (!o || o.status !== 'draft') return send(res, 404, { error: 'Not found' }); const k = +m[2]; const f = o.photos[k]; if (f) { fs.rmSync(path.join(UP, o.id, f), { force: true }); o.photos.splice(k, 1); save(); } return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/checkout$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'Already paid.' });
+        if (o.photos.length < 6) return send(res, 400, { error: 'Add at least 6 photos of yourself.' }); if (!o.gender) return send(res, 400, { error: 'Pick who is in the photos.' }); if (!o.styles.length) return send(res, 400, { error: 'Pick at least one style.' });
+        if (FREE) { o.status = 'paid'; o.paidAt = Date.now(); save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
+        if (!STRIPE) return send(res, 400, { error: 'Payments are being set up. Please check back soon.' });
+        const pk = PACKS[o.pack];
+        try { const j = await stripe('checkout/sessions', { mode: 'payment', success_url: base(req) + `/order/${o.id}?paid={CHECKOUT_SESSION_ID}`, cancel_url: base(req) + '/start', customer_email: me.email, 'metadata[order]': o.id,
+            'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': CURRENCY, 'line_items[0][price_data][unit_amount]': String(pk.price * 100), 'line_items[0][price_data][product_data][name]': `Headsmith ${pk.name}: ${pk.photos} AI headshots` });
+          return send(res, 200, { url: j.url }); } catch (e) { return send(res, 502, { error: e.message }); } }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/confirm$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 200, { order: pubOrder(o) });
+        try { const j = await stripe('checkout/sessions/' + encodeURIComponent(clean(b.session, 200))); if (j.payment_status !== 'paid' || (j.metadata || {}).order !== o.id) return send(res, 400, { error: 'That payment is not complete.' });
+          o.status = 'paid'; o.paidAt = Date.now(); o.stripe = j.id; save(); runOrder(o); return send(res, 200, { order: pubOrder(o) }); } catch (e) { return send(res, 502, { error: e.message }); } }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/fav$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); const r = (o.results || []).find(x => `/img/${o.id}/${x.file}` === b.url); if (r) { r.fav = !r.fav; save(); } return send(res, 200, { order: pubOrder(o) }); }
+      if (M('POST', '/api/logout')) { delete db.sessions[tok]; save(); return send(res, 200, { ok: true }); }
+      return send(res, 404, { error: 'Not found' });
+    }
+    let file = path.join(PUB, path.normalize(p).replace(/^(\.\.[/\\])+/, ''));
+    if (!file.startsWith(PUB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUB, 'index.html');
+    const ext = path.extname(file), body = fs.readFileSync(file), gz = /gzip/.test(req.headers['accept-encoding'] || '') && /\.(html|js|css|svg)$/.test(ext);
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300', ...(gz ? { 'Content-Encoding': 'gzip' } : {}), 'X-Content-Type-Options': 'nosniff' });
+    res.end(gz ? zlib.gzipSync(body) : body);
+  } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { error: 'Something went wrong.' }); }
+}).listen(PORT, () => console.log('Headsmith on :' + PORT + (FAL ? '' : ' (demo mode: no FAL_KEY)')));
