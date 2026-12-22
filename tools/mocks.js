@@ -12,6 +12,7 @@ http.createServer((q, r) => { let b = ''; q.on('data', c => b += c); q.on('end',
   if (q.method === 'POST') { const id = 'j' + (++n), input = JSON.parse(b || '{}'), model = q.url.slice(1);
     if (model.includes('training')) { const z = Buffer.from(await (await fetch(input.images_data_url)).arrayBuffer()); let files = 0; for (let i = 0; i < z.length - 4; i++) if (z.readUInt32LE(i) === 0x04034b50) files++;
       global.zipCheck = { ok: z.readUInt32LE(0) === 0x04034b50 && z.readUInt32LE(z.length - 22) === 0x06054b50, files, trigger: input.trigger_word }; jobs[id] = { diffusers_lora_file: { url: 'https://fal.example/lora.safetensors' } }; }
+    else if (model.includes('esrgan')) jobs[id] = { image: { url: input.image_url } };
     else jobs[id] = { images: Array.from({ length: input.num_images || 1 }, () => ({ url: 'http://localhost:4995/img.jpg' })), prompt: input.prompt, lora: input.loras && input.loras[0].path };
     return r.end(JSON.stringify({ request_id: id, status_url: `http://localhost:4995/s/${id}`, response_url: `http://localhost:4995/r/${id}` })); }
   const m = q.url.match(/^\/(s|r)\/(\w+)$/); if (m) return r.end(JSON.stringify(m[1] === 's' ? { status: 'COMPLETED' } : jobs[m[2]]));

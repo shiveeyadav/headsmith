@@ -61,7 +61,7 @@ function zip(files) { const parts = [], central = []; let off = 0;
 async function falRun(model, input, onStatus) {
   const r = await fetch(FAL_API + model, { method: 'POST', headers: { Authorization: 'Key ' + FAL, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
   const j = await r.json(); if (!r.ok) throw new Error((j.detail && JSON.stringify(j.detail).slice(0, 200)) || 'AI service error');
-  for (let i = 0; i < 1200; i++) { await new Promise(ok => setTimeout(ok, i < 5 ? 3000 : 6000));
+  for (let i = 0; i < 1200; i++) { await new Promise(ok => setTimeout(ok, i < 3 ? 1500 : i < 8 ? 3000 : 6000));
     const s = await (await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } })).json(); onStatus && onStatus(s);
     if (s.status === 'COMPLETED') { const o = await fetch(j.response_url, { headers: { Authorization: 'Key ' + FAL } }); const out = await o.json(); if (!o.ok) throw new Error('AI job failed'); return out; }
     if (s.status === 'FAILED' || s.error) throw new Error('AI job failed'); }
@@ -91,9 +91,12 @@ async function runOrder(o) {
     for (const st of o.styles) {
       let have = o.results.filter(r => r.style === st).length;
       while (have < per && o.results.length < pack.photos) {
-        const n = Math.min(4, per - have), prompt = `professional headshot photo of TOK ${WORD[o.gender] || 'person'}, ${STYLES[st][1]}, head and shoulders, looking at the camera, natural confident smile, sharp focus on the eyes, realistic skin texture, shot on a full-frame camera with an 85mm lens, photorealistic`;
-        const g = await falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: 'portrait_4_3', num_inference_steps: 28, guidance_scale: 3.5, num_images: n, enable_safety_checker: true, output_format: 'jpeg' });
-        for (const im of g.images || []) { const buf = Buffer.from(await (await fetch(im.url)).arrayBuffer()), name = `r${o.results.length}.jpg`; fs.writeFileSync(path.join(dir, name), buf); o.results.push({ file: name, style: st }); }
+        const n = Math.min(4, per - have), prompt = `professional headshot photo of TOK ${WORD[o.gender] || 'person'}, ${STYLES[st][1]}, head and shoulders, eyes looking straight into the camera lens, natural confident smile, true natural skin tone, sharp focus on the eyes, crisp detailed hair, realistic skin texture with pores, professional studio lighting, shot on a full-frame camera with an 85mm lens, high resolution, photorealistic`;
+        const g = await falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: { width: 896, height: 1152 }, num_inference_steps: 32, guidance_scale: 3.5, num_images: n, enable_safety_checker: true, output_format: 'jpeg' });
+        // 2x HD upscale (crisp hair and eyes), all photos of the batch at once; keep the original if one fails
+        const ups = await Promise.all((g.images || []).map(im => falRun('fal-ai/esrgan', { image_url: im.url, scale: 2, model: 'RealESRGAN_x4plus', output_format: 'jpeg' })
+          .then(u => (u.image && u.image.url) || im.url).catch(e => { console.error('upscale', o.id, e.message); return im.url; })));
+        for (const url of ups) { const buf = Buffer.from(await (await fetch(url)).arrayBuffer()), name = `r${o.results.length}.jpg`; fs.writeFileSync(path.join(dir, name), buf); o.results.push({ file: name, style: st }); }
         have += n; o.progress = 50 + Math.round(o.results.length / pack.photos * 50); save();
       }
     }
