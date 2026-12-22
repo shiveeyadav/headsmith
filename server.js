@@ -58,9 +58,13 @@ function zip(files) { const parts = [], central = []; let off = 0;
   return Buffer.concat([...parts, cd, end]); }
 
 // ---------- fal ----------
-async function falRun(model, input, onStatus) {
-  const r = await fetch(FAL_API + model, { method: 'POST', headers: { Authorization: 'Key ' + FAL, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
-  const j = await r.json(); if (!r.ok) throw new Error((j.detail && JSON.stringify(j.detail).slice(0, 200)) || 'AI service error');
+// job: an already-submitted request ({status_url, response_url}) to keep waiting for, e.g. after a server restart;
+// onSubmit(job) is told about a new request so it can be saved and picked up again instead of paying twice
+async function falRun(model, input, onStatus, job, onSubmit) {
+  let j = job && job.status_url && job.response_url ? job : null;
+  if (j) { try { const t = await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } }); if (!t.ok) j = null; } catch (_) { j = null; } } // gone: start again
+  if (!j) { const r = await fetch(FAL_API + model, { method: 'POST', headers: { Authorization: 'Key ' + FAL, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+    j = await r.json(); if (!r.ok) throw new Error((j.detail && JSON.stringify(j.detail).slice(0, 200)) || 'AI service error'); onSubmit && onSubmit({ status_url: j.status_url, response_url: j.response_url }); }
   for (let i = 0; i < 1200; i++) { await new Promise(ok => setTimeout(ok, i < 3 ? 1500 : i < 8 ? 3000 : 6000));
     const s = await (await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } })).json(); onStatus && onStatus(s);
     if (s.status === 'COMPLETED') { const o = await fetch(j.response_url, { headers: { Authorization: 'Key ' + FAL } }); const out = await o.json(); if (!o.ok) throw new Error('AI job failed'); return out; }
@@ -83,7 +87,7 @@ async function runOrder(o) {
     if (!o.lora) {
       step('training', { progress: 5 });
       const t = await falRun('fal-ai/flux-lora-fast-training', { images_data_url: `${PUBLIC_URL}/zip/${o.id}/${o.zipKey}.zip`, trigger_word: 'TOK', create_masks: true, steps: 1000, is_style: false },
-        s => { if (s.status === 'IN_PROGRESS' && o.progress < 45) { o.progress += 1; save(); } });
+        s => { if (s.status === 'IN_PROGRESS' && o.progress < 45) { o.progress += 1; save(); } }, o.trainJob, jb => { o.trainJob = jb; save(); });
       if (!t.diffusers_lora_file || !t.diffusers_lora_file.url) throw new Error('Training gave no model');
       o.lora = t.diffusers_lora_file.url; step('generating', { progress: 50 });
     }
