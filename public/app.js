@@ -46,7 +46,7 @@ function landing() {
     <div class="styles-g">${Object.entries(S).map(([k, n], i) => `<div class="sty">${art(k, i)}<b>${esc(n)}</b></div>`).join('')}</div></section>
   <section class="sec" id="pricing"><h2>One payment. Photos are yours forever.</h2><p class="lead">No subscription. Use your photos anywhere, including for work.</p>
     <div class="packs">${Object.entries(P).map(([k, x]) => `<div class="pk ${x.popular ? 'pop' : ''}">${x.popular ? '<span class="tag">Most popular</span>' : ''}<h3>${x.name}</h3><div class="amt">${cur(x.price)}<small> once</small></div>
-      <ul><li>${x.photos} headshots</li><li>${x.styles} styles</li><li>Usually ready within an hour</li><li>High-resolution downloads</li><li>Full rights to use them</li></ul><a class="btn ${x.popular ? 'dark' : ''}" href="/start?pack=${k}" data-nav>Choose ${x.name}</a></div>`).join('')}</div>
+      <ul><li>${x.photos} headshots</li><li>${x.styles} styles</li><li>Usually ready in 20–30 minutes</li><li>High-resolution downloads</li><li>Full rights to use them</li></ul><a class="btn ${x.popular ? 'dark' : ''}" href="/start?pack=${k}" data-nav>Choose ${x.name}</a></div>`).join('')}</div>
     <div class="trust"><span>🔒 Your selfies are deleted 7 days after your photos are ready</span><span>💳 Secure payment with Stripe</span><span>🧑‍🎨 Your face model is private to you</span></div></section>
   <section class="sec faq"><h2>Questions</h2>
     <details><summary>What selfies should I upload?</summary><p>8 to 12 recent photos where your face is clear: different angles, different backgrounds, good light, no sunglasses or hats, only you in the photo. The better the selfies, the better the headshots.</p></details>
@@ -132,7 +132,7 @@ async function orderPage(oid) {
     const ph = ['paid', 'training', 'generating'], at = Math.max(0, ph.indexOf(o.status)), C = 2 * Math.PI * 64;
     $('#view').innerHTML = `${header()}<div class="wiz making">${o.status === 'failed' ? `<h1>Something went wrong</h1><p class="lead">${esc(o.error)}</p><a class="btn dark" href="/account" data-nav>My photos</a>` : `
       <div class="ring"><svg width="150" height="150"><circle cx="75" cy="75" r="64" stroke="#e4e6ea" stroke-width="10" fill="none"/><circle cx="75" cy="75" r="64" stroke="#0e1116" stroke-width="10" fill="none" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - o.progress / 100)}"/></svg><b>${o.progress}%</b></div>
-      <h1>${o.status === 'generating' ? 'Making your headshots' : 'Learning your face'}</h1><p class="lead">This usually takes under an hour. You can close this page: your photos will be in "My photos", and this page updates by itself.</p>
+      <h1>${o.status === 'generating' ? 'Making your headshots' : 'Learning your face'}</h1><p class="lead">This usually takes 15–30 minutes. You can close this page: your photos will be in "My photos", and this page updates by itself.</p>
       <div class="phases">${['Payment received', 'Learning your face', 'Making your photos'].map((t, i) => `<span class="${i < at ? 'done' : i === at ? 'on' : ''}">${i < at ? '✓ ' : ''}${t}</span>`).join('')}</div>
       <div class="thumbs" style="max-width:520px;margin:20px auto 0">${o.thumbs.slice(0, 8).map(t => `<div class="th"><img src="${t}" alt=""></div>`).join('')}</div>`}</div>`;
     if (o.status !== 'failed') pollT = setTimeout(() => location.pathname === '/order/' + oid && orderPage(oid), 4000); return;
