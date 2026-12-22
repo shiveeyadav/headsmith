@@ -68,7 +68,7 @@ async function falRun(model, input, onStatus, job, onSubmit) {
   for (let i = 0; i < 1200; i++) { await new Promise(ok => setTimeout(ok, i < 3 ? 1500 : i < 8 ? 3000 : 6000));
     const s = await (await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } })).json(); onStatus && onStatus(s);
     if (s.status === 'COMPLETED') { const o = await fetch(j.response_url, { headers: { Authorization: 'Key ' + FAL } }); const out = await o.json(); if (!o.ok) throw new Error('AI job failed'); return out; }
-    if (s.status === 'FAILED' || s.error) throw new Error('AI job failed'); }
+    if (s.status === 'FAILED' || s.error) throw new Error('AI job failed: ' + JSON.stringify(s.error || s.status).slice(0, 300)); }
   throw new Error('AI job took too long');
 }
 const WORD = { man: 'man', woman: 'woman', person: 'person' };
@@ -96,7 +96,8 @@ async function runOrder(o) {
       let have = o.results.filter(r => r.style === st).length;
       while (have < per && o.results.length < pack.photos) {
         const n = Math.min(4, per - have), prompt = `professional headshot photo of TOK ${WORD[o.gender] || 'person'}, ${STYLES[st][1]}, head and shoulders, eyes looking straight into the camera lens, natural confident smile, true natural skin tone, sharp focus on the eyes, crisp detailed hair, realistic skin texture with pores, professional studio lighting, shot on a full-frame camera with an 85mm lens, high resolution, photorealistic`;
-        const g = await falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: { width: 896, height: 1152 }, num_inference_steps: 32, guidance_scale: 3.5, num_images: n, enable_safety_checker: true, output_format: 'jpeg' });
+        const gen = () => falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: { width: 896, height: 1152 }, num_inference_steps: 32, guidance_scale: 3.5, num_images: n, enable_safety_checker: true, output_format: 'jpeg' });
+        let g; for (let t = 0; ; t++) { try { g = await gen(); break; } catch (e) { console.error('generate', o.id, 'try', t + 1, e.message); if (t >= 2) throw e; await new Promise(r => setTimeout(r, 8000)); } } // AI hiccups: try again before failing the order
         // 2x HD upscale (crisp hair and eyes), all photos of the batch at once; keep the original if one fails
         const ups = await Promise.all((g.images || []).map(im => falRun('fal-ai/esrgan', { image_url: im.url, scale: 2, model: 'RealESRGAN_x4plus', output_format: 'jpeg' })
           .then(u => (u.image && u.image.url) || im.url).catch(e => { console.error('upscale', o.id, e.message); return im.url; })));
@@ -109,7 +110,10 @@ async function runOrder(o) {
   finally { ACTIVE.delete(o.id); save(); }
 }
 // pick up paid orders that were running when the server restarted
-setTimeout(() => { for (const o of Object.values(db.orders)) if (['paid', 'training', 'generating'].includes(o.status)) runOrder(o); }, 2000);
+setTimeout(() => { for (const o of Object.values(db.orders)) {
+  if (['paid', 'training', 'generating'].includes(o.status)) runOrder(o);
+  else if (o.status === 'failed' && o.lora && (o.retried || 0) < 2) { o.retried = (o.retried || 0) + 1; o.error = ''; o.status = 'generating'; save(); runOrder(o); } // face already learnt: finish the photos
+} }, 2000);
 // privacy: selfies are deleted 7 days after the photos are ready
 setInterval(() => { for (const o of Object.values(db.orders)) if (o.finished && Date.now() - o.finished > 7 * 864e5 && o.photos.length) { fs.rmSync(path.join(UP, o.id), { recursive: true, force: true }); o.photos = []; save(); } }, 36e5);
 
