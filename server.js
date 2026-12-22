@@ -5,12 +5,13 @@
 //   PUBLIC_URL          public address, e.g. https://headsmith.shipvolta.com (fal downloads the selfies zip from here)
 //   FAL_KEY             fal.ai key (training + generation). Without it the app runs in demo mode (no AI, no cost).
 //   STRIPE_SECRET_KEY   one-time payments with Stripe Checkout; CURRENCY (default usd)
-//   FREE_ORDERS=1       skip payment (for testing)
+//   FREE_ORDERS=1       skip payment for everyone (local testing only)
+//   TEST_EMAILS         comma-separated emails whose orders skip payment and make only 4 photos (cheap real AI test)
 const http = require('http'), crypto = require('crypto'), fs = require('fs'), path = require('path'), zlib = require('zlib');
 const PORT = process.env.PORT || 3000, DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data'), PUB = path.join(__dirname, 'public');
 const UP = path.join(DATA_DIR, 'up'), OUT = path.join(DATA_DIR, 'out'); for (const d of [DATA_DIR, UP, OUT]) fs.mkdirSync(d, { recursive: true });
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, ''), FAL = process.env.FAL_KEY || '', STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
-const FREE = process.env.FREE_ORDERS === '1', FAL_API = process.env.FAL_API || 'https://queue.fal.run/';
+const FREE = process.env.FREE_ORDERS === '1', TESTERS = new Set((process.env.TEST_EMAILS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean)), FAL_API = process.env.FAL_API || 'https://queue.fal.run/';
 
 const PACKS = { starter: { name: 'Starter', price: 29, photos: 40, styles: 4 }, pro: { name: 'Professional', price: 39, photos: 100, styles: 10 , popular: true }, exec: { name: 'Executive', price: 59, photos: 200, styles: 20 } };
 // each style: what to wear and where, written for the image model
@@ -67,8 +68,9 @@ async function falRun(model, input, onStatus) {
   throw new Error('AI job took too long');
 }
 const WORD = { man: 'man', woman: 'woman', person: 'person' };
+const ACTIVE = new Set(); // orders being worked on by this process (never saved, so a restart picks them up again)
 async function runOrder(o) {
-  if (o.running) return; o.running = true; const pack = PACKS[o.pack], per = Math.ceil(pack.photos / o.styles.length);
+  if (ACTIVE.has(o.id)) return; ACTIVE.add(o.id); const pack = o.test ? { ...PACKS[o.pack], photos: 4 } : PACKS[o.pack], per = Math.ceil(pack.photos / o.styles.length); // test orders: 4 photos only
   const step = (status, extra = {}) => { Object.assign(o, { status, ...extra, updated: Date.now() }); save(); };
   try {
     const dir = path.join(OUT, o.id); fs.mkdirSync(dir, { recursive: true });
@@ -97,10 +99,10 @@ async function runOrder(o) {
     }
     step('done', { progress: 100, finished: Date.now() });
   } catch (e) { console.error('order', o.id, e.message); step('failed', { error: 'Something went wrong while making your photos. We have been told and will fix it, or refund you.' }); }
-  finally { o.running = false; save(); }
+  finally { ACTIVE.delete(o.id); save(); }
 }
 // pick up paid orders that were running when the server restarted
-setTimeout(() => { for (const o of Object.values(db.orders)) if (['paid', 'training', 'generating'].includes(o.status)) { o.running = false; runOrder(o); } }, 2000);
+setTimeout(() => { for (const o of Object.values(db.orders)) if (['paid', 'training', 'generating'].includes(o.status)) runOrder(o); }, 2000);
 // privacy: selfies are deleted 7 days after the photos are ready
 setInterval(() => { for (const o of Object.values(db.orders)) if (o.finished && Date.now() - o.finished > 7 * 864e5 && o.photos.length) { fs.rmSync(path.join(UP, o.id), { recursive: true, force: true }); o.photos = []; save(); } }, 36e5);
 
@@ -112,7 +114,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const base = req => PUBLIC_URL || ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host);
 const rate = new Map(); const limited = (k, max, ms) => { const a = (rate.get(k) || []).filter(t => Date.now() - t < ms); if (a.length >= max) return true; a.push(Date.now()); rate.set(k, a); return false; };
-const pubOrder = o => ({ id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
+const pubOrder = o => ({ test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
   results: (o.results || []).map(r => ({ url: `/img/${o.id}/${r.file}`, style: r.style, fav: !!r.fav })), thumbs: o.photos.slice(0, 12).map(f => `/up/${o.id}/${f}`) });
 
 http.createServer(async (req, res) => {
@@ -130,7 +132,7 @@ http.createServer(async (req, res) => {
       let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
       const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
-      if (M('GET', '/api/info')) return send(res, 200, { packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      if (M('GET', '/api/info')) return send(res, 200, { tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         if (limited('auth:' + ip, 20, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
         const email = clean(b.email, 120).toLowerCase(), pw = String(b.password || '');
@@ -158,7 +160,7 @@ http.createServer(async (req, res) => {
       if ((m = M('DELETE', /^\/api\/orders\/(\w+)\/photos\/(\d+)$/))) { const o = own(m[1]); if (!o || o.status !== 'draft') return send(res, 404, { error: 'Not found' }); const k = +m[2]; const f = o.photos[k]; if (f) { fs.rmSync(path.join(UP, o.id, f), { force: true }); o.photos.splice(k, 1); save(); } return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/checkout$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'Already paid.' });
         if (o.photos.length < 6) return send(res, 400, { error: 'Add at least 6 photos of yourself.' }); if (!o.gender) return send(res, 400, { error: 'Pick who is in the photos.' }); if (!o.styles.length) return send(res, 400, { error: 'Pick at least one style.' });
-        if (FREE) { o.status = 'paid'; o.paidAt = Date.now(); save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
+        if (FREE || TESTERS.has(me.email)) { o.status = 'paid'; o.paidAt = Date.now(); if (!FREE) { o.test = true; o.styles = o.styles.slice(0, 1); } save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
         if (!STRIPE) return send(res, 400, { error: 'Payments are being set up. Please check back soon.' });
         const pk = PACKS[o.pack];
         try { const j = await stripe('checkout/sessions', { mode: 'payment', success_url: base(req) + `/order/${o.id}?paid={CHECKOUT_SESSION_ID}`, cancel_url: base(req) + '/start', customer_email: me.email, 'metadata[order]': o.id,

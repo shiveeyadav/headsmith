@@ -69,6 +69,7 @@ function loginPage() { $('#view').innerHTML = `${header()}<div class="wiz"><h1>S
 
 // ---------- wizard ----------
 async function wizard() {
+  if (token) INFO = await api('info'); // knows if this account is a test account
   const want = new URLSearchParams(location.search).get('pack');
   let step = token ? 2 : 0, pack = INFO.packs[want] ? want : (ORDER && ORDER.pack) || 'pro';
   const steps = ['Pack', 'Account', 'Selfies', 'Styles', 'Pay'];
@@ -108,7 +109,7 @@ async function wizard() {
       frame(`<h1>Ready when you are</h1><p class="lead">Check your order. Your photos start as soon as you've paid.</p>
         <div class="card"><div class="sum"><div><span>${pk.name} pack</span><span>${pk.photos} headshots</span></div><div><span>Selfies</span><span>${ORDER.photos}</span></div><div><span>Styles</span><span>${ORDER.styles.map(s => esc(INFO.styles[s])).join(', ')}</span></div><div><span>Ready</span><span>usually within an hour</span></div><div><span>Total</span><span>${cur(pk.price)}</span></div></div></div>
         <p class="dim small" style="margin-top:14px">🔒 Your selfies are only used for your headshots and are deleted 7 days after they're ready.</p>`,
-        `<button class="btn" id="bk">Back</button><span class="dim">One payment, no subscription</span><button class="btn gold" id="pay">Pay ${cur(pk.price)} and start</button>`);
+        `<button class="btn" id="bk">Back</button><span class="dim">One payment, no subscription</span><button class="btn gold" id="pay">${INFO.tester ? 'Start free test (4 photos)' : `Pay ${cur(pk.price)} and start`}</button>`);
       $('#bk').onclick = () => { step = 3; draw(); };
       $('#pay').onclick = async () => { $('#pay').disabled = true; $('#pay').textContent = 'Opening secure payment…'; try { const j = await api(`orders/${ORDER.id}/checkout`, { body: {} }); if (j.url.startsWith('/')) go(j.url); else location.href = j.url; } catch (e) { toast(e.message); $('#pay').disabled = false; $('#pay').textContent = `Pay ${cur(pk.price)} and start`; } }; }
   };
@@ -139,7 +140,7 @@ async function orderPage(oid) {
   let filter = 'all';
   const draw = () => { const list = o.results.filter(r => filter === 'all' || (filter === 'fav' ? r.fav : r.style === filter)), favs = o.results.filter(r => r.fav).length;
     $('#view').innerHTML = `${header()}<div class="wiz" style="max-width:1180px"><h1>Your headshots are ready 🎉</h1><p class="lead">${o.results.length} photos. Tap ☆ to keep your favourites, ⬇ to download.</p>
-      ${o.demo ? '<div class="demo-note"><b>Demo mode:</b> the AI isn\'t switched on here yet, so this gallery shows your own selfies. With the AI key set, these are your new headshots.</div>' : ''}
+      ${o.test ? '<div class="demo-note"><b>Test order:</b> no payment, 4 photos only, to check the AI quality.</div>' : ''}${o.demo ? '<div class="demo-note"><b>Demo mode:</b> the AI isn\'t switched on here yet, so this gallery shows your own selfies. With the AI key set, these are your new headshots.</div>' : ''}
       <div class="filters"><button class="${filter === 'all' ? 'on' : ''}" data-f="all">All ${o.results.length}</button><button class="${filter === 'fav' ? 'on' : ''}" data-f="fav">☆ Favourites ${favs}</button>${o.styles.map(s => `<button class="${filter === s ? 'on' : ''}" data-f="${s}">${esc(INFO.styles[s])}</button>`).join('')}
         <span style="margin-left:auto"></span><button class="btn sm" id="dla" ${list.length ? '' : 'disabled'}>⬇ Download ${filter === 'all' ? 'all' : 'these'}</button></div>
       <div class="gal">${list.map(r => `<div class="gi"><img src="${r.url}" alt="Headshot, ${esc(INFO.styles[r.style])}" loading="lazy" data-z="${r.url}"><div class="acts"><button class="${r.fav ? 'on' : ''}" data-fv="${r.url}" aria-label="Favourite">${r.fav ? '★' : '☆'}</button><a href="${r.url}?dl=1" download aria-label="Download">⬇</a></div></div>`).join('') || '<p class="dim">No photos here yet.</p>'}</div></div>`;
