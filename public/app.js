@@ -83,15 +83,20 @@ async function wizard() {
     await ensure();
     if (step === 2) { const n = ORDER.photos;
       frame(`<h1>Upload your selfies</h1><p class="lead">8–12 photos is best. At least 6. Only you in each photo.</p>
-        <div class="tips"><div class="tip good"><b>✓ Good selfies</b><ul><li>Face clearly visible, in focus</li><li>Different angles and places</li><li>Natural daylight</li><li>Recent photos</li></ul></div><div class="tip bad"><b>✕ Avoid</b><ul><li>Sunglasses, hats, masks</li><li>Other people in the photo</li><li>Heavy filters</li><li>Blurry or dark photos</li></ul></div></div>
+        <div class="tips"><div class="tip good"><b>✓ Good selfies</b><ul><li>Close-ups: head and shoulders</li><li>Face clearly visible, in focus</li><li>Different angles and places</li><li>Natural daylight</li><li>Recent photos</li></ul></div><div class="tip bad"><b>✕ Avoid</b><ul><li>Sunglasses, hats, masks</li><li>Other people in the photo</li><li>Heavy filters</li><li>Blurry or dark photos</li><li>Full-body or far-away shots</li></ul></div></div>
+        <div class="skipped" id="skipped" hidden></div>
         <label class="drop" id="drop"><input type="file" id="fi" accept="image/*" multiple hidden><b style="font-size:18px">📷 Choose photos</b><p class="dim small">or drag them here · JPG, PNG or HEIC from your phone</p></label>
         <div class="thumbs" id="ths">${ORDER.thumbs.map((t, i) => `<div class="th"><img src="${t}" alt="Selfie ${i + 1}"><button data-rm="${i}" aria-label="Remove photo">✕</button></div>`).join('')}</div>
         <div class="count"><span id="cnt">${n} photo${n === 1 ? '' : 's'}</span><div class="meter"><i style="width:${Math.min(100, n / 10 * 100)}%"></i></div><span class="dim small">${n >= 8 ? 'Great' : n >= 6 ? 'Enough, more is better' : `${6 - n} more needed`}</span></div>`,
         `<button class="btn" id="bk">Back</button><span class="dim"></span><button class="btn dark" id="nx" ${n >= 6 ? '' : 'disabled'}>Continue</button>`);
       const add = async files => { const list = [...files].filter(f => /^image\//.test(f.type) || /\.heic$/i.test(f.name)).slice(0, 20 - ORDER.photos);
+        const skipped = {};
         for (const f of list) { const ph = document.createElement('div'); ph.className = 'th up'; $('#ths').appendChild(ph);
-          try { const data = await shrink(f); ORDER = (await api(`orders/${ORDER.id}/photos`, { body: { data } })).order; } catch (e) { toast(e.message || 'That photo could not be read'); } }
-        draw(); };
+          try { const data = await shrink(f); ORDER = (await api(`orders/${ORDER.id}/photos`, { body: { data } })).order; } catch (e) { const k = e.kind || 'other'; (skipped[k] = skipped[k] || { msg: e.message || 'Could not be read', n: 0 }).n++; } }
+        draw();
+        const sk = Object.values(skipped); if (sk.length) { const n = sk.reduce((a, b) => a + b.n, 0);
+          $('#skipped').innerHTML = `<b>${n} photo${n > 1 ? 's' : ''} not added</b><ul>${sk.map(x => `<li>${x.n} × ${esc(x.msg)}</li>`).join('')}</ul><p>The AI needs clear, close photos of only you, so your headshots really look like you. Head-and-shoulders selfies work best.</p>`; $('#skipped').hidden = false; } };
+      faceDetector();
       $('#fi').onchange = e => add(e.target.files); const d = $('#drop');
       d.ondragover = e => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over'); d.ondrop = e => { e.preventDefault(); d.classList.remove('over'); add(e.dataTransfer.files); };
       $$('[data-rm]').forEach(b => b.onclick = async () => { ORDER = (await api(`orders/${ORDER.id}/photos/${b.dataset.rm}`, { method: 'DELETE' })).order; draw(); });
@@ -116,10 +121,36 @@ async function wizard() {
   if (token) { try { const o = (await api('orders')).orders.find(x => x.status === 'draft'); if (o) { ORDER = o; if (!want) pack = o.pack; step = o.photos >= 6 ? (o.styles.length && o.gender ? 4 : 3) : 2; } } catch (_) { step = 0; } if (want) step = Math.min(step, 2); }
   draw();
 }
-// phones give big photos: make them 1024px JPEGs before sending
-async function shrink(file) { const bmp = await createImageBitmap(file).catch(() => { throw new Error('That photo type could not be read. Try a JPG or PNG.'); });
-  const s = Math.min(1, 1024 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.9); }
+// Face check (like Aragon's photo checks): the AI only learns a face well from close photos, so every selfie is
+// checked in the browser: one face, big enough, not a repeat; then cropped to head and shoulders before upload.
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let FD = null, seen = [];
+function faceDetector() {
+  if (!FD) FD = (async () => { try { const v = await import(MP + '/vision_bundle.mjs'); const files = await v.FilesetResolver.forVisionTasks(MP + '/wasm');
+    return await v.FaceDetector.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite' }, runningMode: 'IMAGE', minDetectionConfidence: 0.5 });
+  } catch (e) { console.warn('face check unavailable', e); return null; } })();
+  return FD;
+}
+class PhotoError extends Error { constructor(kind, msg) { super(msg); this.kind = kind; } }
+function ahash(canvas) { const c = document.createElement('canvas'); c.width = c.height = 8; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0, 8, 8);
+  const d = x.getImageData(0, 0, 8, 8).data, g = []; for (let i = 0; i < 64; i++) g.push(d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]); const m = g.reduce((a, b) => a + b) / 64; return g.map(v => v > m ? 1 : 0); }
+async function shrink(file) { const bmp = await createImageBitmap(file).catch(() => { throw new PhotoError('type', 'That photo type could not be read. Try a JPG or PNG.'); });
+  const W = bmp.width, H = bmp.height; let sx = 0, sy = 0, sw = W, sh = H;
+  const fd = await faceDetector();
+  if (fd) {
+    let faces = []; try { faces = fd.detect(bmp).detections.map(d => d.boundingBox).filter(b => b && b.width > 0).sort((a, b) => b.width * b.height - a.width * a.height); } catch (e) { console.warn(e); }
+    if (!faces.length) throw new PhotoError('noface', 'No clear face found');
+    const f = faces[0];
+    if (faces[1] && faces[1].width > f.width * 0.6) throw new PhotoError('group', 'More than one person');
+    if (f.width < 80 || f.width < Math.min(W, H) * 0.1) throw new PhotoError('small', 'Face too small (taken from too far away)');
+    // square crop: head and shoulders, face about 40% of the width
+    const side = Math.min(W, H, Math.round(f.width * 2.6)), cx = f.originX + f.width / 2, cy = f.originY + f.height * 0.62;
+    sw = sh = side; sx = Math.round(Math.max(0, Math.min(W - side, cx - side / 2))); sy = Math.round(Math.max(0, Math.min(H - side, cy - side / 2)));
+  }
+  const s = Math.min(1, 1024 / Math.max(sw, sh)), c = document.createElement('canvas'); c.width = Math.round(sw * s); c.height = Math.round(sh * s);
+  c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const h = ahash(c); if (seen.some(o => o.reduce((n, v, i) => n + (v !== h[i]), 0) < 5)) throw new PhotoError('dup', 'Same photo twice'); seen.push(h);
+  return c.toDataURL('image/jpeg', 0.92); }
 
 // ---------- one order: progress, then the gallery ----------
 async function orderPage(oid) {

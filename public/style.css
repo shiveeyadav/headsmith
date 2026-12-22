@@ -64,3 +64,4 @@ a{color:var(--ink)}button,input{font:inherit;color:inherit}button{cursor:pointer
 .pill{font-size:12px;font-weight:800;padding:4px 10px;border-radius:99px;background:#eceef2}.pill.ok{background:#e9f7ef;color:var(--green)}
 @media(max-width:860px){.hero-in{grid-template-columns:1fr}.sheet{transform:none}.steps,.packs,.choose,.tips{grid-template-columns:1fr}.top nav a.l{display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.skipped{background:#fff6e6;border:1px solid #f1d39a;border-radius:12px;padding:12px 16px;margin:0 0 14px;font-size:14px}.skipped ul{margin:6px 0;padding-left:18px}.skipped p{margin:4px 0 0;color:#6b5a3a}
