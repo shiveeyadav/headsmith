@@ -74,7 +74,7 @@ async function falRun(model, input, onStatus, job, onSubmit) {
 const WORD = { man: 'man', woman: 'woman', person: 'person' };
 const ACTIVE = new Set(); // orders being worked on by this process (never saved, so a restart picks them up again)
 async function runOrder(o) {
-  if (ACTIVE.has(o.id)) return; ACTIVE.add(o.id); const pack = o.test ? { ...PACKS[o.pack], photos: 4 } : PACKS[o.pack], per = Math.ceil(pack.photos / o.styles.length); // test orders: 4 photos only
+  if (ACTIVE.has(o.id)) return; ACTIVE.add(o.id); const base = o.test ? { ...PACKS[o.pack], photos: 4 } : PACKS[o.pack], bonus = o.bonus || { n: 0 }, pack = { ...base, photos: base.photos + bonus.n }, per0 = Math.ceil(base.photos / o.styles.length); // test orders: 4 photos only
   const step = (status, extra = {}) => { Object.assign(o, { status, ...extra, updated: Date.now() }); save(); };
   try {
     const dir = path.join(OUT, o.id); fs.mkdirSync(dir, { recursive: true });
@@ -93,7 +93,7 @@ async function runOrder(o) {
     }
     o.results = o.results || [];
     for (const st of o.styles) {
-      let have = o.results.filter(r => r.style === st).length;
+      let have = o.results.filter(r => r.style === st).length; const per = per0 + (bonus.style === st ? bonus.n : 0);
       while (have < per && o.results.length < pack.photos) {
         const n = Math.min(4, per - have), prompt = `professional headshot photo of TOK ${WORD[o.gender] || 'person'}, ${STYLES[st][1]}, head and shoulders, eyes looking straight into the camera lens, natural confident smile, true natural skin tone, sharp focus on the eyes, crisp detailed hair, realistic skin texture with pores, professional studio lighting, shot on a full-frame camera with an 85mm lens, high resolution, photorealistic`;
         const gen = () => falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: { width: 896, height: 1152 }, num_inference_steps: 32, guidance_scale: 3.5, num_images: n, enable_safety_checker: true, output_format: 'jpeg' });
@@ -125,7 +125,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const base = req => PUBLIC_URL || ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host);
 const rate = new Map(); const limited = (k, max, ms) => { const a = (rate.get(k) || []).filter(t => Date.now() - t < ms); if (a.length >= max) return true; a.push(Date.now()); rate.set(k, a); return false; };
-const pubOrder = o => ({ test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
+const pubOrder = o => ({ redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
   results: (o.results || []).map(r => ({ url: `/img/${o.id}/${r.file}`, style: r.style, fav: !!r.fav })), thumbs: o.photos.slice(0, 12).map(f => `/up/${o.id}/${f}`) });
 
 http.createServer(async (req, res) => {
@@ -169,6 +169,12 @@ http.createServer(async (req, res) => {
         if (buf.length < 8000 || buf[0] !== 0xff || buf[1] !== 0xd8) return send(res, 400, { error: 'That photo could not be read. Try another one.' });
         const dir = path.join(UP, o.id); fs.mkdirSync(dir, { recursive: true }); const name = id(6) + '.jpg'; fs.writeFileSync(path.join(dir, name), buf); o.photos.push(name); save(); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('DELETE', /^\/api\/orders\/(\w+)\/photos\/(\d+)$/))) { const o = own(m[1]); if (!o || o.status !== 'draft') return send(res, 404, { error: 'Not found' }); const k = +m[2]; const f = o.photos[k]; if (f) { fs.rmSync(path.join(UP, o.id, f), { force: true }); o.photos.splice(k, 1); save(); } return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/redo$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); // one free redo: 4 more photos in a style
+        if (o.status !== 'done' || !o.lora) return send(res, 400, { error: 'Your photos need to be ready first.' });
+        if (o.bonus) return send(res, 400, { error: 'You have already used your free redo for this order.' });
+        if (!o.styles.includes(b.style)) return send(res, 400, { error: 'Pick one of your styles.' });
+        if (Date.now() - (o.finished || 0) > 30 * 864e5) return send(res, 400, { error: 'Free redos are available for 30 days.' });
+        o.bonus = { style: b.style, n: 4 }; o.status = 'generating'; o.progress = 50; save(); runOrder(o); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/checkout$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'Already paid.' });
         if (o.photos.length < 6) return send(res, 400, { error: 'Add at least 6 photos of yourself.' }); if (!o.gender) return send(res, 400, { error: 'Pick who is in the photos.' }); if (!o.styles.length) return send(res, 400, { error: 'Pick at least one style.' });
         if (FREE || TESTERS.has(me.email)) { o.status = 'paid'; o.paidAt = Date.now(); if (!FREE) { o.test = true; o.styles = o.styles.slice(0, 1); } save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
