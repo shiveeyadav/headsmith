@@ -27,6 +27,7 @@ async function route() {
   if ((m = p.match(/^\/order\/(\w+)$/))) return orderPage(m[1]);
   if (p === '/account') return account();
   if (p === '/login') return loginPage();
+  if (p === '/forgot' || p === '/reset') return forgotPage();
   return landing();
 }
 
@@ -60,11 +61,21 @@ function landing() {
 function authBox(after) {
   return `<div class="card auth-in" style="max-width:440px"><h3 style="font-size:20px" id="atitle">Create your account</h3><p class="dim small">So you can come back to your photos any time.</p>
     <label for="ae">Email</label><input id="ae" type="email" autocomplete="email"><label for="ap">Password</label><input id="ap" type="password" autocomplete="new-password" placeholder="At least 8 characters">
-    <div class="err hidden" id="aerr"></div><button class="btn dark" id="ago" style="width:100%;margin-top:16px">Continue</button><p class="small dim" style="margin-top:12px;text-align:center"><a href="#" id="asw">I already have an account</a></p></div>`;
+    <div class="err hidden" id="aerr"></div><button class="btn dark" id="ago" style="width:100%;margin-top:16px">Continue</button><p class="small dim" style="margin-top:12px;text-align:center"><a href="#" id="asw">I already have an account</a><br><a href="/forgot" data-nav>Forgot password?</a></p></div>`;
 }
 function bindAuth(done) { let up = true;
   $('#asw').onclick = e => { e.preventDefault(); up = !up; $('#atitle').textContent = up ? 'Create your account' : 'Sign in'; $('#asw').textContent = up ? 'I already have an account' : 'I need a new account'; $('#ap').autocomplete = up ? 'new-password' : 'current-password'; };
   $('#ago').onclick = async () => { $('#ago').disabled = true; try { const j = await api(up ? 'register' : 'login', { body: { email: $('#ae').value, password: $('#ap').value } }); token = j.token; localStorage.setItem('hs_token', token); done(); } catch (e) { $('#aerr').textContent = e.message; $('#aerr').classList.remove('hidden'); $('#ago').disabled = false; } }; }
+function forgotPage() {
+  const t = new URLSearchParams(location.search).get('t'), reset = location.pathname === '/reset';
+  $('#view').innerHTML = `${header()}<div class="wiz"><h1>${reset ? 'Choose a new password' : 'Forgot your password?'}</h1><p class="lead">${reset ? 'At least 8 characters.' : 'Type the e-mail you used. We will send you a link to choose a new password.'}</p>
+    <div class="card auth-in" style="max-width:440px">${reset ? '<label for="fp">New password</label><input id="fp" type="password" autocomplete="new-password">' : '<label for="fe">Email</label><input id="fe" type="email" autocomplete="email">'}
+    <div class="err hidden" id="ferr"></div><p class="small hidden" id="fok"></p><button class="btn dark" id="fgo" style="width:100%;margin-top:16px">${reset ? 'Save new password' : 'Send me a link'}</button><p class="small dim" style="margin-top:12px;text-align:center"><a href="/login" data-nav>Back to sign in</a></p></div></div>`;
+  $('#fgo').onclick = async () => { $('#fgo').disabled = true; $('#ferr').classList.add('hidden');
+    try { if (reset) { const j = await api('reset', { body: { t, password: $('#fp').value } }); token = j.token; localStorage.setItem('hs_token', token); go('/account'); }
+      else { await api('forgot', { body: { email: $('#fe').value.trim() } }); $('#fok').textContent = 'If that e-mail has an account, a link is on its way. Check your inbox (and spam) in a minute.'; $('#fok').classList.remove('hidden'); $('#fgo').disabled = false; } }
+    catch (e) { $('#ferr').textContent = e.message; $('#ferr').classList.remove('hidden'); $('#fgo').disabled = false; } };
+}
 function loginPage() { $('#view').innerHTML = `${header()}<div class="wiz"><h1>Sign in</h1><p class="lead">See your headshots.</p>${authBox()}</div>`; bindAuth(() => go('/account')); $('#asw').click(); }
 
 // ---------- wizard ----------

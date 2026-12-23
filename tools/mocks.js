@@ -17,3 +17,6 @@ http.createServer((q, r) => { let b = ''; q.on('data', c => b += c); q.on('end',
     return r.end(JSON.stringify({ request_id: id, status_url: `http://localhost:4995/s/${id}`, response_url: `http://localhost:4995/r/${id}` })); }
   const m = q.url.match(/^\/(s|r)\/(\w+)$/); if (m) return r.end(JSON.stringify(m[1] === 's' ? { status: 'COMPLETED' } : jobs[m[2]]));
   r.statusCode = 404; r.end('{}'); }); }).listen(4995);
+// fake Resend (4997): records e-mails, GET /mails lists them
+const MAILS = []; http.createServer((q, r) => { let b = ''; q.on('data', c => b += c); q.on('end', () => { r.setHeader('Content-Type', 'application/json');
+  if (q.method === 'POST') { MAILS.push(JSON.parse(b || '{}')); return r.end('{"id":"m"}'); } r.end(JSON.stringify(MAILS)); }); }).listen(4997);

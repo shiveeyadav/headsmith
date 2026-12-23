@@ -13,6 +13,11 @@ const UP = path.join(DATA_DIR, 'up'), OUT = path.join(DATA_DIR, 'out'); for (con
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, ''), FAL = process.env.FAL_KEY || '', STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
 const FREE = process.env.FREE_ORDERS === '1', TESTERS = new Set((process.env.TEST_EMAILS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean)), FAL_API = process.env.FAL_API || 'https://queue.fal.run/';
 
+// e-mail through Resend (optional): password resets and "your photos are ready"
+const RESEND = process.env.RESEND_API_KEY || '', MAIL_FROM = process.env.MAIL_FROM || 'Headsmith <onboarding@resend.dev>';
+async function mail(to, subject, title, text, btn) { if (!RESEND || !to) return false; const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const html = `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#14120c"><h2 style="margin:0 0 12px">${esc(title)}</h2><p style="line-height:1.5">${esc(text)}</p>${btn ? `<p style="margin:24px 0"><a href="${btn[1]}" style="background:#f3c96b;color:#14120c;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:700">${esc(btn[0])}</a></p>` : ''}<p style="color:#777;font-size:12px">Headsmith · professional AI headshots</p></div>`;
+  try { const r = await fetch(process.env.RESEND_API || 'https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + RESEND, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html }), signal: AbortSignal.timeout(10000) }); return r.ok; } catch (e) { return false; } }
 const PACKS = { starter: { name: 'Starter', price: 29, photos: 40, styles: 4 }, pro: { name: 'Professional', price: 39, photos: 100, styles: 10 , popular: true }, exec: { name: 'Executive', price: 59, photos: 200, styles: 20 } };
 // each style: what to wear and where, written for the image model
 const STYLES = {
@@ -110,6 +115,7 @@ async function runOrder(o) {
       }
     }
     step('done', { progress: 100, finished: Date.now() });
+    if (!o.mailed) { o.mailed = true; save(); mail(o.user, o.bonus ? 'Your extra headshots are ready' : 'Your headshots are ready', 'Your photos are ready', `${o.results.length} new photos of you are waiting. Pick your favourites and download them in full size.`, ['See my photos', (PUBLIC_URL || '') + '/order/' + o.id]); }
   } catch (e) { console.error('order', o.id, e.message); step('failed', { error: 'Something went wrong while making your photos. We have been told and will fix it, or refund you.' }); }
   finally { ACTIVE.delete(o.id); save(); }
 }
@@ -148,12 +154,27 @@ http.createServer(async (req, res) => {
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
       const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
       if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      // forgot password: e-mail a one-hour link (same answer whether or not the account exists)
+      if (M('POST', '/api/forgot')) {
+        if (limited('forgot:' + ip, 5, 36e5)) return send(res, 429, { error: 'Too many tries. Wait a while and try again.' });
+        if (!RESEND) return send(res, 400, { error: 'Password reset by e-mail is not switched on yet. Contact support.' });
+        const email = clean(b.email, 120).toLowerCase();
+        if (db.users[email]) { const t = id(24); db.resets = db.resets || {}; for (const [k, v] of Object.entries(db.resets)) if (Date.now() - v.at > 36e5 || v.user === email) delete db.resets[k]; db.resets[t] = { user: email, at: Date.now() }; save();
+          mail(email, 'Reset your Headsmith password', 'Reset your password', 'Someone (hopefully you) asked to reset your Headsmith password. The link works for 1 hour. If it was not you, ignore this e-mail.', ['Choose a new password', base(req) + '/reset?t=' + t]); }
+        return send(res, 200, { ok: true });
+      }
+      if (M('POST', '/api/reset')) {
+        const r = (db.resets || {})[String(b.t || '')]; if (!r || Date.now() - r.at > 36e5 || !db.users[r.user]) return send(res, 400, { error: 'This link has expired. Ask for a new one.' });
+        const pw = String(b.password || ''); if (pw.length < 8) return send(res, 400, { error: 'Use at least 8 characters for your password.' });
+        db.users[r.user].pw = hash(pw); delete db.resets[String(b.t)]; for (const [k, v] of Object.entries(db.sessions)) if (v.user === r.user) delete db.sessions[k];
+        const t = id(24); db.sessions[t] = { user: r.user, at: Date.now() }; save(); return send(res, 200, { token: t, user: { email: r.user } });
+      }
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         if (limited('auth:' + ip, 20, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
         const email = clean(b.email, 120).toLowerCase(), pw = String(b.password || '');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email.' });
         if (p === '/api/register') { if (pw.length < 8) return send(res, 400, { error: 'Use at least 8 characters for your password.' }); if (db.users[email]) return send(res, 409, { error: 'That email already has an account. Sign in instead.' }); db.users[email] = { email, pw: hash(pw), created: Date.now() }; }
-        else if (!db.users[email] || !checkPw(pw, db.users[email].pw)) return send(res, 401, { error: 'Wrong email or password.' });
+        else if (!db.users[email] || !checkPw(pw, db.users[email].pw)) return send(res, 401, { error: 'Wrong email or password. Forgot it? Use "Forgot password" below.' });
         const t = id(24); db.sessions[t] = { user: email, at: Date.now() }; save(); return send(res, 200, { token: t, user: { email } });
       }
       if (!me) return send(res, 401, { error: 'Please sign in.' });
@@ -178,7 +199,7 @@ http.createServer(async (req, res) => {
         if (o.bonus) return send(res, 400, { error: 'You have already used your free redo for this order.' });
         if (!o.styles.includes(b.style)) return send(res, 400, { error: 'Pick one of your styles.' });
         if (Date.now() - (o.finished || 0) > 30 * 864e5) return send(res, 400, { error: 'Free redos are available for 30 days.' });
-        o.bonus = { style: b.style, n: 4 }; o.status = 'generating'; o.progress = 50; save(); runOrder(o); return send(res, 200, { order: pubOrder(o) }); }
+        o.bonus = { style: b.style, n: 4 }; o.mailed = false; o.status = 'generating'; o.progress = 50; save(); runOrder(o); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/checkout$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'Already paid.' });
         if (o.photos.length < 6) return send(res, 400, { error: 'Add at least 6 photos of yourself.' }); if (!o.gender) return send(res, 400, { error: 'Pick who is in the photos.' }); if (!o.styles.length) return send(res, 400, { error: 'Pick at least one style.' });
         if (FREE || TESTERS.has(me.email)) { o.status = 'paid'; o.paidAt = Date.now(); if (!FREE) { o.test = true; o.styles = o.styles.slice(0, 1); } save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
