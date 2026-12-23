@@ -60,11 +60,15 @@ function zip(files) { const parts = [], central = []; let off = 0;
 // ---------- fal ----------
 // job: an already-submitted request ({status_url, response_url}) to keep waiting for, e.g. after a server restart;
 // onSubmit(job) is told about a new request so it can be saved and picked up again instead of paying twice
+// When fal says the account is out of balance, stop taking payments for a while, so nobody pays for photos we cannot make
+let AI_DOWN = 0; const aiPaused = () => Date.now() - AI_DOWN < 6 * 3600e3;
+const balanceErr = (status, txt) => status === 402 || status === 403 || /exhausted balance|user is locked|insufficient|balance/i.test(txt || '');
 async function falRun(model, input, onStatus, job, onSubmit) {
   let j = job && job.status_url && job.response_url ? job : null;
   if (j) { try { const t = await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } }); if (!t.ok) j = null; } catch (_) { j = null; } } // gone: start again
   if (!j) { const r = await fetch(FAL_API + model, { method: 'POST', headers: { Authorization: 'Key ' + FAL, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
-    j = await r.json(); if (!r.ok) throw new Error((j.detail && JSON.stringify(j.detail).slice(0, 200)) || 'AI service error'); onSubmit && onSubmit({ status_url: j.status_url, response_url: j.response_url }); }
+    j = await r.json().catch(() => ({})); if (!r.ok) { const d = (j.detail && JSON.stringify(j.detail).slice(0, 200)) || 'AI service error'; if (balanceErr(r.status, d)) { AI_DOWN = Date.now(); console.error('fal: out of balance — checkout paused'); } else AI_DOWN = AI_DOWN && Date.now() - AI_DOWN > 6 * 3600e3 ? 0 : AI_DOWN; throw new Error(d); }
+    AI_DOWN = 0; onSubmit && onSubmit({ status_url: j.status_url, response_url: j.response_url }); }
   for (let i = 0; i < 1200; i++) { await new Promise(ok => setTimeout(ok, i < 3 ? 1500 : i < 8 ? 3000 : 6000));
     const s = await (await fetch(j.status_url, { headers: { Authorization: 'Key ' + FAL } })).json(); onStatus && onStatus(s);
     if (s.status === 'COMPLETED') { const o = await fetch(j.response_url, { headers: { Authorization: 'Key ' + FAL } }); const out = await o.json(); if (!o.ok) throw new Error('AI job failed'); return out; }
@@ -143,7 +147,7 @@ http.createServer(async (req, res) => {
       let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
       const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
-      if (M('GET', '/api/info')) return send(res, 200, { tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         if (limited('auth:' + ip, 20, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
         const email = clean(b.email, 120).toLowerCase(), pw = String(b.password || '');
@@ -179,6 +183,7 @@ http.createServer(async (req, res) => {
         if (o.photos.length < 6) return send(res, 400, { error: 'Add at least 6 photos of yourself.' }); if (!o.gender) return send(res, 400, { error: 'Pick who is in the photos.' }); if (!o.styles.length) return send(res, 400, { error: 'Pick at least one style.' });
         if (FREE || TESTERS.has(me.email)) { o.status = 'paid'; o.paidAt = Date.now(); if (!FREE) { o.test = true; o.styles = o.styles.slice(0, 1); } save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
         if (!STRIPE) return send(res, 400, { error: 'Payments are being set up. Please check back soon.' });
+        if (aiPaused()) return send(res, 503, { error: 'Our photo studio is paused for maintenance for a few hours. Your photos and choices are saved: come back soon and finish here. You have not been charged.' });
         const pk = PACKS[o.pack];
         try { const j = await stripe('checkout/sessions', { mode: 'payment', success_url: base(req) + `/order/${o.id}?paid={CHECKOUT_SESSION_ID}`, cancel_url: base(req) + '/start', customer_email: me.email, 'metadata[order]': o.id,
             'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': CURRENCY, 'line_items[0][price_data][unit_amount]': String(pk.price * 100), 'line_items[0][price_data][product_data][name]': `Headsmith ${pk.name}: ${pk.photos} AI headshots` });

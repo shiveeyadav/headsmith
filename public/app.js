@@ -30,7 +30,7 @@ async function route() {
   return landing();
 }
 
-function header(dark) { return `<header class="${dark ? 'dark-top' : ''}"><div class="top">${LOGO}<nav><a class="l" href="/#how">How it works</a><a class="l" href="/#pricing">Pricing</a>${token ? '<a class="btn sm" href="/account" data-nav>My photos</a>' : '<a class="btn sm" href="/login" data-nav>Sign in</a>'}<a class="btn sm gold" href="/start" data-nav>Get your headshots</a></nav></div></header>`; }
+function header(dark) { return `${INFO && INFO.paused ? '<div style="background:#f3c96b;color:#1a1408;text-align:center;padding:9px 16px;font-weight:600;font-size:14px">Our photo studio is paused for maintenance for a few hours. You can upload your selfies now and pay later.</div>' : ''}<header class="${dark ? 'dark-top' : ''}"><div class="top">${LOGO}<nav><a class="l" href="/#how">How it works</a><a class="l" href="/#pricing">Pricing</a>${token ? '<a class="btn sm" href="/account" data-nav>My photos</a>' : '<a class="btn sm" href="/login" data-nav>Sign in</a>'}<a class="btn sm gold" href="/start" data-nav>Get your headshots</a></nav></div></header>`; }
 
 function landing() {
   const P = INFO.packs, S = INFO.styles, show = ['corporate', 'office', 'outdoor', 'studiob', 'doctor', 'cafe'];
