@@ -43,6 +43,11 @@ const STYLES = {
   fitness: ['Fitness coach', 'wearing a fitted athletic top, bright modern gym softly blurred behind, energetic light'],
 };
 
+// "Design your own" (like Aragon's custom prompts): the customer picks an outfit and a background for 4 more photos
+const OUTFITS = { suit: 'a tailored dark suit and white shirt', blazer: 'a smart navy blazer over a light shirt', shirt: 'a crisp white button-down shirt', turtleneck: 'a black turtleneck', knit: 'a soft cream knit sweater', denim: 'a casual denim jacket', tee: 'a plain t-shirt', coat: 'a camel wool coat', dress: 'an elegant dark dress', medical: 'a white medical coat', chef: 'a white chef jacket', hoodie: 'a smart minimal hoodie' };
+const BACKS = { grey: 'plain soft grey studio backdrop', white: 'clean white studio background', black: 'deep black studio background', navy: 'deep navy studio backdrop', beige: 'warm beige seamless backdrop', office: 'modern bright office softly blurred', park: 'green park with soft bokeh, golden hour', city: 'city street softly blurred, overcast light', library: 'library shelves softly blurred, warm light', cafe: 'cosy café softly blurred, window light', beach: 'sunny beach softly blurred', brick: 'exposed brick wall, soft light' };
+const CUSTOM_SETS = 2;
+
 // ---------- storage ----------
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 let db = { users: {}, sessions: {}, orders: {} };
@@ -119,8 +124,21 @@ async function runOrder(o) {
   } catch (e) { console.error('order', o.id, e.message); step('failed', { error: 'Something went wrong while making your photos. We have been told and will fix it, or refund you.' }); }
   finally { ACTIVE.delete(o.id); save(); }
 }
+async function runCustom(o, c) {
+  if (ACTIVE.has(o.id)) return; ACTIVE.add(o.id); const dir = path.join(OUT, o.id); fs.mkdirSync(dir, { recursive: true });
+  try {
+    if (!FAL) { for (let k = 0; k < 4; k++) { const name = `c${o.results.length}.jpg`; fs.copyFileSync(path.join(dir, o.results[k % o.results.length].file), path.join(dir, name)); o.results.push({ file: name, style: 'custom', look: c.label }); } }
+    else { const prompt = `professional headshot photo of TOK ${WORD[o.gender] || 'person'}, wearing ${OUTFITS[c.outfit]}, ${BACKS[c.back]}, head and shoulders, eyes looking straight into the camera lens, natural confident smile, true natural skin tone, sharp focus, 85mm lens, high detail`;
+      const g = await falRun('fal-ai/flux-lora', { prompt, loras: [{ path: o.lora, scale: 1 }], image_size: { width: 896, height: 1152 }, num_inference_steps: 32, guidance_scale: 3.5, num_images: 4, enable_safety_checker: true, output_format: 'jpeg' });
+      const ups = await Promise.all((g.images || []).map(im => falRun('fal-ai/esrgan', { image_url: im.url, scale: 2, model: 'RealESRGAN_x4plus', output_format: 'jpeg' }).then(u => (u.image && u.image.url) || im.url).catch(() => im.url)));
+      for (const url of ups) { const buf = Buffer.from(await (await fetch(url)).arrayBuffer()), name = `c${o.results.length}.jpg`; fs.writeFileSync(path.join(dir, name), buf); o.results.push({ file: name, style: 'custom', look: c.label }); } }
+    c.done = Date.now(); delete o.customPending; Object.assign(o, { status: 'done', progress: 100, updated: Date.now() });
+  } catch (e) { console.error('custom', o.id, e.message); c.error = 'failed'; o.custom = o.custom.filter(x => x !== c); delete o.customPending; Object.assign(o, { status: 'done', progress: 100, notice: 'Your new style could not be made this time. You can try again.' }); }
+  finally { ACTIVE.delete(o.id); save(); }
+}
 // pick up paid orders that were running when the server restarted
 setTimeout(() => { for (const o of Object.values(db.orders)) {
+  if (o.customPending) { const c = (o.custom || []).find(x => !x.done); if (c) { runCustom(o, c); continue; } }
   if (['paid', 'training', 'generating'].includes(o.status)) runOrder(o);
   else if (o.status === 'failed' && o.lora && (o.retried || 0) < 2) { o.retried = (o.retried || 0) + 1; o.error = ''; o.status = 'generating'; save(); runOrder(o); } // face already learnt: finish the photos
 } }, 2000);
@@ -135,7 +153,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const base = req => PUBLIC_URL || ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host);
 const rate = new Map(); const limited = (k, max, ms) => { const a = (rate.get(k) || []).filter(t => Date.now() - t < ms); if (a.length >= max) return true; a.push(Date.now()); rate.set(k, a); return false; };
-const pubOrder = o => ({ redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
+const pubOrder = o => ({ notice: o.notice || '', customLeft: o.lora && o.status === 'done' && Date.now() - (o.finished || 0) < 30 * 864e5 ? CUSTOM_SETS - (o.custom || []).length : 0, redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
   results: (o.results || []).map(r => ({ url: `/img/${o.id}/${r.file}`, style: r.style, fav: !!r.fav })), thumbs: o.photos.slice(0, 12).map(f => `/up/${o.id}/${f}`) });
 
 http.createServer(async (req, res) => {
@@ -153,7 +171,7 @@ http.createServer(async (req, res) => {
       let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
       const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
-      if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: { ...Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), custom: 'Your own style' }, outfits: Object.keys(OUTFITS), backs: Object.keys(BACKS), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
       // forgot password: e-mail a one-hour link (same answer whether or not the account exists)
       if (M('POST', '/api/forgot')) {
         if (limited('forgot:' + ip, 5, 36e5)) return send(res, 429, { error: 'Too many tries. Wait a while and try again.' });
@@ -194,6 +212,13 @@ http.createServer(async (req, res) => {
         if (buf.length < 8000 || buf[0] !== 0xff || buf[1] !== 0xd8) return send(res, 400, { error: 'That photo could not be read. Try another one.' });
         const dir = path.join(UP, o.id); fs.mkdirSync(dir, { recursive: true }); const name = id(6) + '.jpg'; fs.writeFileSync(path.join(dir, name), buf); o.photos.push(name); save(); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('DELETE', /^\/api\/orders\/(\w+)\/photos\/(\d+)$/))) { const o = own(m[1]); if (!o || o.status !== 'draft') return send(res, 404, { error: 'Not found' }); const k = +m[2]; const f = o.photos[k]; if (f) { fs.rmSync(path.join(UP, o.id, f), { force: true }); o.photos.splice(k, 1); save(); } return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/custom$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' });
+        if (o.status !== 'done' || !o.lora) return send(res, 400, { error: 'Your photos need to be ready first.' });
+        if (!OUTFITS[b.outfit] || !BACKS[b.back]) return send(res, 400, { error: 'Pick an outfit and a background.' });
+        if (Date.now() - (o.finished || 0) > 30 * 864e5) return send(res, 400, { error: 'Custom styles are available for 30 days after your photos are ready.' });
+        o.custom = o.custom || []; if (o.custom.length >= CUSTOM_SETS) return send(res, 400, { error: `You have used your ${CUSTOM_SETS} custom styles for this order.` });
+        const c = { outfit: b.outfit, back: b.back, label: clean(b.label, 60) || 'Your style', at: Date.now() }; o.custom.push(c); delete o.notice;
+        o.customPending = true; o.status = 'generating'; o.progress = 60; save(); runCustom(o, c); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/redo$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); // one free redo: 4 more photos in a style
         if (o.status !== 'done' || !o.lora) return send(res, 400, { error: 'Your photos need to be ready first.' });
         if (o.bonus) return send(res, 400, { error: 'You have already used your free redo for this order.' });

@@ -1,6 +1,6 @@
 # Headsmith
 
-Professional AI headshots from a few selfies, like Aragon / HeadshotPro. The customer picks a pack, uploads 8–12 selfies, chooses styles and who is in the photos, pays once with Stripe; the server trains a small private model of their face on fal.ai (`fal-ai/flux-lora-fast-training`) and makes the headshots with `fal-ai/flux-lora`. Gallery with style filters, favourites and downloads. Selfies are deleted 7 days after the photos are ready.
+Professional AI headshots from a few selfies, like Aragon / HeadshotPro. The customer picks a pack, uploads 8–12 selfies, chooses styles and who is in the photos, pays once with Stripe; the server trains a small private model of their face on fal.ai (`fal-ai/flux-lora-fast-training`) and makes the headshots with `fal-ai/flux-lora`. Gallery with style filters, favourites and downloads, one free redo, and "Design your own style": 2 extra sets of 4 photos with any outfit and background (12 × 12 choices) for 30 days. Selfies are deleted 7 days after the photos are ready.
 
 Zero dependencies, Node 18+. `node server.js`, data in `DATA_DIR` (use a persistent disk: photos live there).
 
