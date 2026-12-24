@@ -171,7 +171,7 @@ http.createServer(async (req, res) => {
       let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
       const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
-      if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: { ...Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), custom: 'Your own style' }, outfits: Object.keys(OUTFITS), backs: Object.keys(BACKS), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), outfits: Object.keys(OUTFITS), backs: Object.keys(BACKS), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
       // forgot password: e-mail a one-hour link (same answer whether or not the account exists)
       if (M('POST', '/api/forgot')) {
         if (limited('forgot:' + ip, 5, 36e5)) return send(res, 429, { error: 'Too many tries. Wait a while and try again.' });
