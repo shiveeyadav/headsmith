@@ -206,10 +206,11 @@ async function orderPage(oid) {
         <span style="margin-left:auto"></span><button class="btn sm" id="dla" ${list.length ? '' : 'disabled'}>⬇ Download ${filter === 'all' ? 'all' : 'these'}</button></div>
       ${o.notice ? `<div class="demo-note">${esc(o.notice)}</div>` : ''}${o.customLeft > 0 ? `<div class="redo"><div><b>Design your own style</b> Pick any outfit and background for 4 more photos. ${o.customLeft} left for this order.</div><div class="row"><select id="cuo" aria-label="Outfit">${Object.entries(OUTF).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><select id="cub" aria-label="Background">${Object.entries(BACKN).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><button class="btn sm gold" id="cug">Make 4 photos</button></div></div>` : ''}
       ${o.redo ? `<div class="redo"><div><b>Not quite you?</b> Get 4 more photos in one style, free (once per order).</div><div class="row"><select id="rds" aria-label="Style for the redo">${o.styles.map(s => `<option value="${s}">${esc((INFO.styles[s] || 'Your own style'))}</option>`).join('')}</select><button class="btn sm gold" id="rdo">Make 4 more</button></div></div>` : ''}
-      <div class="gal">${list.map(r => `<div class="gi"><img src="${r.url}" alt="Headshot, ${esc((INFO.styles[r.style] || 'Your own style'))}" loading="lazy" data-z="${r.url}"><div class="acts"><button class="${r.fav ? 'on' : ''}" data-fv="${r.url}" aria-label="Favourite">${r.fav ? '★' : '☆'}</button><a href="${r.url}?dl=1" download aria-label="Download">⬇</a></div></div>`).join('') || '<p class="dim">No photos here yet.</p>'}</div></div>`;
+      <div class="gal">${list.map(r => `<div class="gi"><img src="${r.url}" alt="Headshot, ${esc((INFO.styles[r.style] || 'Your own style'))}" loading="lazy" data-z="${r.url}"><div class="acts"><button class="${r.fav ? 'on' : ''}" data-fv="${r.url}" aria-label="Favourite">${r.fav ? '★' : '☆'}</button><button data-ed="${r.url}" aria-label="Touch up">✎</button><a href="${r.url}?dl=1" download aria-label="Download">⬇</a></div></div>`).join('') || '<p class="dim">No photos here yet.</p>'}</div></div>`;
     $$('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; draw(); });
     $$('[data-fv]').forEach(b => b.onclick = async () => { o = (await api(`orders/${o.id}/fav`, { body: { url: b.dataset.fv } })).order; draw(); });
     $$('[data-z]').forEach(im => im.onclick = () => { const d = document.createElement('div'); d.className = 'lb'; d.innerHTML = `<img src="${im.dataset.z}" alt=""><button class="x" aria-label="Close">✕</button>`; d.onclick = () => d.remove(); document.body.appendChild(d); });
+    $$('[data-ed]').forEach(b => b.onclick = () => touchUp(b.dataset.ed));
     if ($('#cug')) $('#cug').onclick = async () => { $('#cug').disabled = true; try { await api(`orders/${o.id}/custom`, { body: { outfit: $('#cuo').value, back: $('#cub').value, label: OUTF[$('#cuo').value] + ', ' + BACKN[$('#cub').value] } }); toast('Making 4 photos in your style, about 2 minutes'); orderPage(o.id); } catch (e) { toast(e.message); $('#cug').disabled = false; } };
     if ($('#rdo')) $('#rdo').onclick = async () => { $('#rdo').disabled = true; try { await api(`orders/${o.id}/redo`, { body: { style: $('#rds').value } }); toast('Making 4 more photos, about 2 minutes'); orderPage(o.id); } catch (e) { toast(e.message); $('#rdo').disabled = false; } };
     $('#dla').onclick = async () => { for (const r of list) { const a = document.createElement('a'); a.href = r.url + '?dl=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); await new Promise(x => setTimeout(x, 350)); } }; };
@@ -226,3 +227,29 @@ async function account() {
 }
 
 route();
+
+// ---------- touch up: crop for LinkedIn or a CV, light, warmth, smoother skin, a round preview. In the browser, free. ----------
+function touchUp(url) {
+  const CROPS = { orig: ['Original', 0], sq: ['LinkedIn (square)', 1], cv: ['CV / passport (4:5)', 0.8], wide: ['Banner (16:9)', 16 / 9] };
+  const st = { crop: 'sq', bright: 0, contrast: 0, warm: 0, smooth: 0, zoom: 1, y: 0, round: true };
+  const d = document.createElement('div'); d.className = 'tu'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Touch up this photo');
+  d.innerHTML = `<div class="tub"><div class="tuv"><canvas id="tuc"></canvas><div class="turing" id="tur"></div></div><div class="tup"><h3>Touch up</h3>
+    <label>Shape<select id="tucr">${Object.entries(CROPS).map(([k, [l]]) => `<option value="${k}" ${k === st.crop ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${[['zoom', 'Zoom', 1, 2, 0.01], ['y', 'Move up / down', -0.3, 0.3, 0.01], ['bright', 'Brightness', -40, 40, 1], ['contrast', 'Contrast', -30, 30, 1], ['warm', 'Warmth', -30, 30, 1], ['smooth', 'Smooth skin', 0, 10, 1]].map(([k, l, a, b, sp]) => `<label>${l}<input type="range" data-k="${k}" min="${a}" max="${b}" step="${sp}" value="${st[k]}"></label>`).join('')}
+    <label class="chk"><input type="checkbox" id="tuo" checked> Show the round profile-photo preview</label>
+    <div class="row"><button class="btn dark" id="tud">Download</button><button class="btn ghost" id="tux">Close</button></div><p class="dim small">Your original stays as it is. This saves a new copy.</p></div></div>`;
+  document.body.appendChild(d); const cv = d.querySelector('#tuc'), x = cv.getContext('2d'), img = new Image(); img.crossOrigin = 'anonymous';
+  const draw = () => { if (!img.naturalWidth) return; const W = img.naturalWidth, H = img.naturalHeight, ar = CROPS[st.crop][1] || W / H;
+    let cw = W, ch = cw / ar; if (ch > H) { ch = H; cw = ch * ar; } cw /= st.zoom; ch /= st.zoom; const cx = (W - cw) / 2, cy = Math.max(0, Math.min(H - ch, (H - ch) / 2 + st.y * H));
+    const out = Math.max(800, Math.min(1600, cw)); cv.width = Math.round(out); cv.height = Math.round(out / ar);
+    x.filter = `brightness(${100 + st.bright}%) contrast(${100 + st.contrast}%) sepia(${Math.max(0, st.warm) * 0.6}%) saturate(${100 + st.warm * 0.4}%) hue-rotate(${st.warm < 0 ? st.warm * 0.4 : 0}deg)`;
+    x.drawImage(img, cx, cy, cw, ch, 0, 0, cv.width, cv.height);
+    if (st.smooth) { x.save(); x.globalAlpha = st.smooth / 22; x.filter = `blur(${Math.round(cv.width / 450 * (1 + st.smooth / 4))}px) brightness(${100 + st.bright}%)`; x.drawImage(cv, 0, 0); x.restore(); }
+    x.filter = 'none'; d.querySelector('#tur').hidden = !(st.round && CROPS[st.crop][1] === 1); };
+  img.onload = draw; img.src = url;
+  d.querySelectorAll('[data-k]').forEach(i => i.oninput = () => { st[i.dataset.k] = +i.value; draw(); });
+  d.querySelector('#tucr').onchange = e => { st.crop = e.target.value; draw(); }; d.querySelector('#tuo').onchange = e => { st.round = e.target.checked; draw(); };
+  const close = () => { d.remove(); removeEventListener('keydown', k); }, k = e => { if (e.key === 'Escape') close(); }; addEventListener('keydown', k);
+  d.querySelector('#tux').onclick = close; d.onclick = e => { if (e.target === d) close(); };
+  d.querySelector('#tud').onclick = () => cv.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'headshot-' + st.crop + '.jpg'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('Downloaded'); }, 'image/jpeg', 0.94);
+}
