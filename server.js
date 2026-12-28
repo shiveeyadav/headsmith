@@ -50,7 +50,7 @@ const CUSTOM_SETS = 2;
 
 // ---------- storage ----------
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {}, orders: {} };
+let db = { users: {}, sessions: {}, orders: {}, teams: {} };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (_) {}
 let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); }, 150); };
 
@@ -156,7 +156,12 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const base = req => PUBLIC_URL || ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host);
 const rate = new Map(); const limited = (k, max, ms) => { const a = (rate.get(k) || []).filter(t => Date.now() - t < ms); if (a.length >= max) return true; a.push(Date.now()); rate.set(k, a); return false; };
-const pubOrder = o => ({ notice: o.notice || '', customLeft: o.lora && o.status === 'done' && Date.now() - (o.finished || 0) < 30 * 864e5 ? CUSTOM_SETS - (o.custom || []).length : 0, redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
+// ---------- teams: a company buys headshots for its people, all in the same look; each person joins with a link ----------
+const TEAM_PRICE = +(process.env.TEAM_PRICE || 29), TEAM_PACK = 'starter';
+const teamPrice = n => { const off = n >= 25 ? 0.2 : n >= 10 ? 0.1 : 0; return { each: Math.round(TEAM_PRICE * (1 - off) * 100) / 100, off, total: Math.round(TEAM_PRICE * (1 - off) * n * 100) / 100 }; };
+const teamOut = (t, req) => { const members = Object.values(db.orders).filter(o => o.team === t.id); return { id: t.id, name: t.name, seats: t.seats, styles: t.styles, status: t.status, created: t.created, price: teamPrice(t.seats), link: t.status === 'paid' ? base(req) + '/join/' + t.code : '',
+  members: members.map(o => ({ email: o.user, status: o.status, progress: o.progress || 0, photos: o.photos.length, results: o.status === 'done' ? (o.results || []).filter(r => r.fav).concat((o.results || []).filter(r => !r.fav)).slice(0, 8).map(r => `/img/${o.id}/${r.file}`) : [], favs: (o.results || []).filter(r => r.fav).length })), left: Math.max(0, t.seats - members.length) }; };
+const pubOrder = o => ({ team: o.team ? (db.teams[o.team] || {}).name || 'Your team' : '', notice: o.notice || '', customLeft: o.lora && o.status === 'done' && Date.now() - (o.finished || 0) < 30 * 864e5 ? CUSTOM_SETS - (o.custom || []).length : 0, redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
   results: (o.results || []).map(r => ({ url: `/img/${o.id}/${r.file}`, style: r.style, fav: !!r.fav })), thumbs: o.photos.slice(0, 12).map(f => `/up/${o.id}/${f}`) });
 
 http.createServer(async (req, res) => {
@@ -174,7 +179,7 @@ http.createServer(async (req, res) => {
       let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : (m = p.match(re)));
       const tok = (req.headers.authorization || '').replace(/^Bearer /, ''), s = db.sessions[tok], me = s && db.users[s.user];
-      if (M('GET', '/api/info')) return send(res, 200, { paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), outfits: Object.keys(OUTFITS), backs: Object.keys(BACKS), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
+      if (M('GET', '/api/info')) return send(res, 200, { team: { price: TEAM_PRICE, pack: TEAM_PACK }, paused: aiPaused(), tester: !!(me && TESTERS.has(me.email)), packs: PACKS, styles: Object.fromEntries(Object.entries(STYLES).map(([k, v]) => [k, v[0]])), outfits: Object.keys(OUTFITS), backs: Object.keys(BACKS), currency: CURRENCY, payments: !!STRIPE || FREE, demo: !FAL });
       // forgot password: e-mail a one-hour link (same answer whether or not the account exists)
       if (M('POST', '/api/forgot')) {
         if (limited('forgot:' + ip, 5, 36e5)) return send(res, 429, { error: 'Too many tries. Wait a while and try again.' });
@@ -198,16 +203,35 @@ http.createServer(async (req, res) => {
         else if (!db.users[email] || !checkPw(pw, db.users[email].pw)) return send(res, 401, { error: 'Wrong email or password. Forgot it? Use "Forgot password" below.' });
         const t = id(24); db.sessions[t] = { user: email, at: Date.now() }; save(); return send(res, 200, { token: t, user: { email } });
       }
+      if ((m = M('GET', /^\/api\/join\/(\w+)$/))) { const t = Object.values(db.teams).find(x => x.code === m[1] && x.status === 'paid'); if (!t) return send(res, 404, { error: 'This invite link is not valid. Ask your team admin for a new one.' });
+        const used = Object.values(db.orders).filter(o => o.team === t.id).length; return send(res, 200, { name: t.name, styles: t.styles.map(k => STYLES[k][0]), left: Math.max(0, t.seats - used), photos: PACKS[TEAM_PACK].photos }); }
       if (!me) return send(res, 401, { error: 'Please sign in.' });
+      if (M('GET', '/api/teams')) return send(res, 200, { teams: Object.values(db.teams).filter(t => t.admin === me.email).sort((a, c) => c.created - a.created).map(t => teamOut(t, req)), price: TEAM_PRICE });
+      if (M('POST', '/api/teams')) { const seats = Math.max(3, Math.min(500, Math.round(+b.seats || 0))), styles = [...new Set((b.styles || []).filter(x => STYLES[x]))].slice(0, PACKS[TEAM_PACK].styles);
+        if (!clean(b.name, 80)) return send(res, 400, { error: 'Give your team a name.' }); if (!styles.length) return send(res, 400, { error: 'Pick at least one style for the whole team.' });
+        const t = { id: id(10), code: id(10), admin: me.email, name: clean(b.name, 80), seats, styles, status: 'draft', created: Date.now() }; db.teams[t.id] = t; save(); return send(res, 200, { team: teamOut(t, req) }); }
+      if ((m = M('POST', /^\/api\/teams\/(\w+)\/checkout$/))) { const t = db.teams[m[1]]; if (!t || t.admin !== me.email) return send(res, 404, { error: 'Not found' }); if (t.status !== 'draft') return send(res, 400, { error: 'Already paid.' });
+        if (FREE || TESTERS.has(me.email)) { t.status = 'paid'; t.paidAt = Date.now(); if (!FREE) t.test = true; save(); return send(res, 200, { url: '/team?t=' + t.id }); }
+        if (!STRIPE) return send(res, 400, { error: 'Payments are being set up. Please check back soon.' }); const pr = teamPrice(t.seats);
+        try { const j = await stripe('checkout/sessions', { mode: 'payment', success_url: base(req) + `/team?t=${t.id}&paid={CHECKOUT_SESSION_ID}`, cancel_url: base(req) + '/team', customer_email: me.email, 'metadata[team]': t.id,
+            'line_items[0][quantity]': String(t.seats), 'line_items[0][price_data][currency]': CURRENCY, 'line_items[0][price_data][unit_amount]': String(Math.round(pr.each * 100)), 'line_items[0][price_data][product_data][name]': `Headsmith Teams: headshots for ${t.name} (per person, ${PACKS[TEAM_PACK].photos} photos each)` });
+          return send(res, 200, { url: j.url }); } catch (e) { return send(res, 502, { error: e.message }); } }
+      if ((m = M('POST', /^\/api\/teams\/(\w+)\/confirm$/))) { const t = db.teams[m[1]]; if (!t || t.admin !== me.email) return send(res, 404, { error: 'Not found' }); if (t.status !== 'draft') return send(res, 200, { team: teamOut(t, req) });
+        try { const j = await stripe('checkout/sessions/' + encodeURIComponent(clean(b.session, 200))); if (j.payment_status !== 'paid' || (j.metadata || {}).team !== t.id) return send(res, 400, { error: 'That payment is not complete.' });
+          t.status = 'paid'; t.paidAt = Date.now(); t.stripe = j.id; save(); return send(res, 200, { team: teamOut(t, req) }); } catch (e) { return send(res, 502, { error: e.message }); } }
+      if ((m = M('POST', /^\/api\/join\/(\w+)$/))) { const t = Object.values(db.teams).find(x => x.code === m[1] && x.status === 'paid'); if (!t) return send(res, 404, { error: 'This invite link is not valid. Ask your team admin for a new one.' });
+        const mine = Object.values(db.orders).find(o => o.team === t.id && o.user === me.email); if (mine) return send(res, 200, { order: pubOrder(mine) });
+        if (Object.values(db.orders).filter(o => o.team === t.id).length >= t.seats) return send(res, 400, { error: 'All the places in this team are taken. Ask your team admin to add more.' });
+        const o = { id: id(12), zipKey: id(12), user: me.email, pack: TEAM_PACK, styles: t.styles.slice(), gender: '', photos: [], status: 'draft', created: Date.now(), team: t.id }; db.orders[o.id] = o; save(); return send(res, 200, { order: pubOrder(o) }); }
       const own = oid => { const o = db.orders[oid]; return o && o.user === me.email ? o : null; };
       if (M('GET', '/api/orders')) return send(res, 200, { orders: Object.values(db.orders).filter(o => o.user === me.email).sort((a, c) => c.created - a.created).map(pubOrder), email: me.email });
-      if (M('POST', '/api/orders')) { const pack = PACKS[b.pack] ? b.pack : 'pro'; const draft = Object.values(db.orders).find(o => o.user === me.email && o.status === 'draft');
+      if (M('POST', '/api/orders')) { const pack = PACKS[b.pack] ? b.pack : 'pro'; const draft = Object.values(db.orders).find(o => o.user === me.email && o.status === 'draft' && !o.team);
         if (draft) { draft.pack = pack; save(); return send(res, 200, { order: pubOrder(draft) }); }
         const o = { id: id(12), zipKey: id(12), user: me.email, pack, styles: [], gender: '', photos: [], status: 'draft', created: Date.now() }; db.orders[o.id] = o; save(); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('GET', /^\/api\/orders\/(\w+)$/))) { const o = own(m[1]); return o ? send(res, 200, { order: pubOrder(o) }) : send(res, 404, { error: 'Not found' }); }
       if ((m = M('PUT', /^\/api\/orders\/(\w+)$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'This order is already paid.' });
-        if (b.pack && PACKS[b.pack]) { o.pack = b.pack; o.styles = o.styles.slice(0, PACKS[b.pack].styles); }
-        if (Array.isArray(b.styles)) o.styles = [...new Set(b.styles.filter(x => STYLES[x]))].slice(0, PACKS[o.pack].styles);
+        if (b.pack && PACKS[b.pack] && !o.team) { o.pack = b.pack; o.styles = o.styles.slice(0, PACKS[b.pack].styles); }
+        if (Array.isArray(b.styles) && !o.team) o.styles = [...new Set(b.styles.filter(x => STYLES[x]))].slice(0, PACKS[o.pack].styles);
         if (b.gender !== undefined) o.gender = WORD[b.gender] ? b.gender : ''; save(); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/photos$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'This order is already paid.' });
         if (o.photos.length >= 20) return send(res, 400, { error: 'Up to 20 photos.' });
@@ -230,6 +254,7 @@ http.createServer(async (req, res) => {
         o.bonus = { style: b.style, n: 4 }; o.mailed = false; o.status = 'generating'; o.progress = 50; save(); runOrder(o); return send(res, 200, { order: pubOrder(o) }); }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/checkout$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); if (o.status !== 'draft') return send(res, 400, { error: 'Already paid.' });
         if (o.photos.length < 6) return send(res, 400, { error: 'Add at least 6 photos of yourself.' }); if (!o.gender) return send(res, 400, { error: 'Pick who is in the photos.' }); if (!o.styles.length) return send(res, 400, { error: 'Pick at least one style.' });
+        if (o.team) { const t = db.teams[o.team]; if (!t || t.status !== 'paid') return send(res, 400, { error: 'Your team has not been paid for yet.' }); if (aiPaused()) return send(res, 503, { error: 'Our photo studio is paused for maintenance for a few hours. Your photos are saved: come back soon and press this again.' }); o.status = 'paid'; o.paidAt = Date.now(); if (t.test) { o.test = true; o.styles = o.styles.slice(0, 1); } save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
         if (FREE || TESTERS.has(me.email)) { o.status = 'paid'; o.paidAt = Date.now(); if (!FREE) { o.test = true; o.styles = o.styles.slice(0, 1); } save(); runOrder(o); return send(res, 200, { url: `/order/${o.id}` }); }
         if (!STRIPE) return send(res, 400, { error: 'Payments are being set up. Please check back soon.' });
         if (aiPaused()) return send(res, 503, { error: 'Our photo studio is paused for maintenance for a few hours. Your photos and choices are saved: come back soon and finish here. You have not been charged.' });

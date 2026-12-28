@@ -3,7 +3,7 @@ const http = require('http'), zlib = require('zlib'); let last = {}, jobs = {}, 
 const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8g/9k=', 'base64');
 http.createServer((q, r) => { let b = ''; q.on('data', c => b += c); q.on('end', () => { r.setHeader('Content-Type', 'application/json'); const f = Object.fromEntries(new URLSearchParams(b));
   if (q.url === '/checkout/sessions' && q.method === 'POST') { last = f; return r.end(JSON.stringify({ id: 'cs_test_hs', url: f.success_url.replace('{CHECKOUT_SESSION_ID}', 'cs_test_hs') })); }
-  if (q.url.startsWith('/checkout/sessions/cs_test_hs')) return r.end(JSON.stringify({ id: 'cs_test_hs', payment_status: 'paid', metadata: { order: last['metadata[order]'] }, amount_total: +last['line_items[0][price_data][unit_amount]'] }));
+  if (q.url.startsWith('/checkout/sessions/cs_test_hs')) return r.end(JSON.stringify({ id: 'cs_test_hs', payment_status: 'paid', metadata: { order: last['metadata[order]'], team: last['metadata[team]'] }, amount_total: +last['line_items[0][price_data][unit_amount]'] }));
   r.statusCode = 404; r.end('{}'); }); }).listen(4996);
 http.createServer((q, r) => { let b = ''; q.on('data', c => b += c); q.on('end', async () => {
   if (q.url === '/img.jpg') { r.setHeader('Content-Type', 'image/jpeg'); return r.end(jpg); }

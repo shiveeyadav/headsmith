@@ -10,7 +10,7 @@ function go(p) { history.pushState(null, '', p); route(); }
 document.addEventListener('click', e => { const a = e.target.closest('a[data-nav]'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.getAttribute('href')); } });
 addEventListener('popstate', route);
 const LOGO = '<a class="logo" href="/" data-nav><img src="/icon.svg" alt="">Headsmith</a>';
-const cur = n => (INFO.currency === 'gbp' ? '£' : INFO.currency === 'eur' ? '€' : '$') + n;
+const cur = n => (INFO.currency === 'gbp' ? '£' : INFO.currency === 'eur' ? '€' : '$') + (Number.isInteger(+n) ? n : (Math.round(n * 100) / 100).toFixed(2));
 // a little drawing for each style (backdrop + outfit colours) until real sample photos are added
 const ART = { corporate: ['#9aa0a8', '#6d737c', '#2f3338'], office: ['#dfe9f3', '#a9bccf', '#1f2f4d'], studiow: ['#ffffff', '#e8e8e8', '#22252b'], studiob: ['#2a2a2a', '#050505', '#111'], outdoor: ['#a8d08d', '#557a3d', '#b89b72'], city: ['#c9c3bb', '#7d756c', '#b48a5a'],
   startup: ['#e8dccb', '#a8b49a', '#3d4e5c'], doctor: ['#e9f2f7', '#b8cfdc', '#f4f6f8'], lawyer: ['#8a6a4a', '#3c2a1c', '#1d2230'], estate: ['#f2efe9', '#c7c2b8', '#34495e'], creative: ['#f7b267', '#f25f5c', '#4a6fa5'], cafe: ['#c08b5c', '#5e3b24', '#8c6d5a'],
@@ -27,12 +27,14 @@ async function route() {
   if (p === '/start') return wizard();
   if ((m = p.match(/^\/order\/(\w+)$/))) return orderPage(m[1]);
   if (p === '/account') return account();
+  if ((m = p.match(/^\/join\/(\w+)$/))) return joinPage(m[1]);
+  if (p === '/team' || p === '/teams') return teamPage();
   if (p === '/login') return loginPage();
   if (p === '/forgot' || p === '/reset') return forgotPage();
   return landing();
 }
 
-function header(dark) { return `${INFO && INFO.paused ? '<div style="background:#f3c96b;color:#1a1408;text-align:center;padding:9px 16px;font-weight:600;font-size:14px">Our photo studio is paused for maintenance for a few hours. You can upload your selfies now and pay later.</div>' : ''}<header class="${dark ? 'dark-top' : ''}"><div class="top">${LOGO}<nav><a class="l" href="/#how">How it works</a><a class="l" href="/#pricing">Pricing</a>${token ? '<a class="btn sm" href="/account" data-nav>My photos</a>' : '<a class="btn sm" href="/login" data-nav>Sign in</a>'}<a class="btn sm gold" href="/start" data-nav>Get your headshots</a></nav></div></header>`; }
+function header(dark) { return `${INFO && INFO.paused ? '<div style="background:#f3c96b;color:#1a1408;text-align:center;padding:9px 16px;font-weight:600;font-size:14px">Our photo studio is paused for maintenance for a few hours. You can upload your selfies now and pay later.</div>' : ''}<header class="${dark ? 'dark-top' : ''}"><div class="top">${LOGO}<nav><a class="l" href="/#how">How it works</a><a class="l" href="/#pricing">Pricing</a><a class="l" href="/team" data-nav>For teams</a>${token ? '<a class="btn sm" href="/account" data-nav>My photos</a>' : '<a class="btn sm" href="/login" data-nav>Sign in</a>'}<a class="btn sm gold" href="/start" data-nav>Get your headshots</a></nav></div></header>`; }
 
 function landing() {
   const P = INFO.packs, S = INFO.styles, show = ['corporate', 'office', 'outdoor', 'studiob', 'doctor', 'cafe'];
@@ -86,7 +88,7 @@ async function wizard() {
   let step = token ? 2 : 0, pack = INFO.packs[want] ? want : (ORDER && ORDER.pack) || 'pro';
   const steps = ['Pack', 'Account', 'Selfies', 'Styles', 'Pay'];
   const frame = (h, foot) => { $('#view').innerHTML = `${header()}<div class="wiz"><div class="prog">${steps.map((s, i) => `<i class="${i <= step ? 'on' : ''}" title="${s}"></i>`).join('')}</div>${h}</div>${foot ? `<div class="bar"><div class="bar-in">${foot}</div></div>` : ''}`; };
-  const ensure = async () => { if (!ORDER || ORDER.status !== 'draft') ORDER = (await api('orders', { body: { pack } })).order; else if (ORDER.pack !== pack) ORDER = (await api('orders/' + ORDER.id, { method: 'PUT', body: { pack } })).order; };
+  const ensure = async () => { if (ORDER && ORDER.team && ORDER.status === 'draft') return; if (!ORDER || ORDER.status !== 'draft') ORDER = (await api('orders', { body: { pack } })).order; else if (ORDER.pack !== pack) ORDER = (await api('orders/' + ORDER.id, { method: 'PUT', body: { pack } })).order; };
   const draw = async () => {
     if (step === 0) { frame(`<h1>Choose your pack</h1><p class="lead">One payment. You can change it before paying.</p><div class="choose">${Object.entries(INFO.packs).map(([k, x]) => `<button class="ch ${k === pack ? 'on' : ''}" data-pk="${k}"><b>${x.name}</b>${x.popular ? ' <span class="pill">Popular</span>' : ''}<div class="p">${cur(x.price)}</div><span class="dim small">${x.photos} photos · ${x.styles} styles</span></button>`).join('')}</div>`,
         `<span class="dim">${INFO.packs[pack].name}: ${INFO.packs[pack].photos} headshots</span><button class="btn dark" id="nx">Continue</button>`);
@@ -124,6 +126,12 @@ async function wizard() {
       $$('[data-rj]').forEach(b => b.onclick = () => { REJ.splice(+b.dataset.rj, 1); draw(); });
       $$('[data-rm]').forEach(b => b.onclick = async () => { ORDER = (await api(`orders/${ORDER.id}/photos/${b.dataset.rm}`, { method: 'DELETE' })).order; draw(); });
       $('#bk').onclick = () => { step = 0; draw(); }; $('#nx').onclick = () => { step = 3; draw(); }; return; }
+    if (step === 3 && ORDER.team) { frame(`<h1>Who is in the photos?</h1><p class="lead">${esc(ORDER.team)} picked the look for everyone: ${ORDER.styles.map(s => esc(INFO.styles[s] || s)).join(', ')}.</p>
+        <div class="who">${[['man', 'A man'], ['woman', 'A woman'], ['person', 'Prefer not to say']].map(([k, n]) => `<button class="${ORDER.gender === k ? 'on' : ''}" data-g="${k}">${n}</button>`).join('')}</div>`, `<button class="btn" id="bk">Back</button><span class="dim">Team look</span><button class="btn dark" id="nx" ${ORDER.gender ? '' : 'disabled'}>Continue</button>`);
+      $$('[data-g]').forEach(b => b.onclick = async () => { ORDER = (await api('orders/' + ORDER.id, { method: 'PUT', body: { gender: b.dataset.g } })).order; draw(); }); $('#bk').onclick = () => { step = 2; draw(); }; $('#nx').onclick = () => { step = 4; draw(); }; return; }
+    if (step === 4 && ORDER.team) { frame(`<h1>Ready when you are</h1><p class="lead">${esc(ORDER.team)} has paid for your headshots.</p><div class="card"><div class="sum"><div><span>Headshots</span><span>${INFO.packs[ORDER.pack].photos}</span></div><div><span>Selfies</span><span>${ORDER.photos}</span></div><div><span>Team look</span><span>${ORDER.styles.map(s => esc(INFO.styles[s] || s)).join(', ')}</span></div></div></div>
+        <p class="dim small" style="margin-top:14px">🔒 Your team admin sees your finished headshots, never your selfies. Selfies are deleted 7 days after your photos are ready.</p>`, `<button class="btn" id="bk">Back</button><span class="dim">Paid by your team</span><button class="btn gold" id="pay">Start my headshots</button>`);
+      $('#bk').onclick = () => { step = 3; draw(); }; $('#pay').onclick = async () => { $('#pay').disabled = true; try { const j = await api(`orders/${ORDER.id}/checkout`, { body: {} }); go(j.url); } catch (e) { toast(e.message); $('#pay').disabled = false; } }; return; }
     if (step === 3) { const max = INFO.packs[ORDER.pack].styles, picked = ORDER.styles;
       frame(`<h1>Pick your styles</h1><p class="lead">Who is in the photos, and up to ${max} looks.</p>
         <div class="who">${[['man', 'A man'], ['woman', 'A woman'], ['person', 'Prefer not to say']].map(([k, n]) => `<button class="${ORDER.gender === k ? 'on' : ''}" data-g="${k}">${n}</button>`).join('')}</div>
@@ -252,4 +260,36 @@ function touchUp(url) {
   const close = () => { d.remove(); removeEventListener('keydown', k); }, k = e => { if (e.key === 'Escape') close(); }; addEventListener('keydown', k);
   d.querySelector('#tux').onclick = close; d.onclick = e => { if (e.target === d) close(); };
   d.querySelector('#tud').onclick = () => cv.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'headshot-' + st.crop + '.jpg'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('Downloaded'); }, 'image/jpeg', 0.94);
+}
+
+// ---------- teams: the admin buys places for the team in one look; each person joins with a link ----------
+async function joinPage(code) {
+  let t; try { t = await api('join/' + code); } catch (e) { $('#view').innerHTML = `${header()}<div class="wiz"><h1>Invite not found</h1><p class="lead">${esc(e.message)}</p></div>`; return; }
+  const go2 = async () => { try { ORDER = (await api('join/' + code, { body: {} })).order; go('/start'); } catch (e) { toast(e.message); } };
+  $('#view').innerHTML = `${header()}<div class="wiz"><p class="eyebrow">Headshots for your team</p><h1>${esc(t.name)} invited you</h1><p class="lead">Upload a few selfies and get ${t.photos} professional headshots in your team's look: ${t.styles.map(esc).join(', ')}. It's already paid for.</p>
+    ${t.left ? (token ? `<button class="btn gold big" id="jg">Join and upload my selfies</button>` : `<div id="ab">${authBox()}</div>`) : '<p class="err">All the places in this team are taken. Ask your team admin to add more.</p>'}<p class="dim small" style="margin-top:14px">${t.left} place${t.left === 1 ? '' : 's'} left · your admin sees your finished headshots, never your selfies.</p></div>`;
+  if (!t.left) return; if (token) $('#jg').onclick = go2; else bindAuth(go2);
+}
+async function teamPage() {
+  if (!token) { $('#view').innerHTML = `${header()}<div class="wiz"><p class="eyebrow">Headsmith for teams</p><h1>Matching headshots for your whole team</h1><p class="lead">Your website, LinkedIn and pitch deck, with everyone in the same professional look. No photographer, no office day. Each person uploads selfies from home.</p>
+      <div class="card"><div class="sum"><div><span>Per person</span><span>${cur(INFO.team.price)}</span></div><div><span>10+ people</span><span>10% off</span></div><div><span>25+ people</span><span>20% off</span></div><div><span>Each person gets</span><span>${INFO.packs[INFO.team.pack].photos} headshots</span></div></div></div><h2 style="margin-top:22px">Start your team</h2>${authBox()}</div>`; return bindAuth(() => teamPage()); }
+  const q = new URLSearchParams(location.search); if (q.get('paid')) { try { await api(`teams/${q.get('t')}/confirm`, { body: { session: q.get('paid') } }); toast('Paid. Share the invite link with your team.'); } catch (e) { toast(e.message); } history.replaceState(null, '', '/team?t=' + q.get('t')); }
+  const j = await api('teams'), open = q.get('t'), T = j.teams;
+  const price = n => { const off = n >= 25 ? .2 : n >= 10 ? .1 : 0; return { each: INFO.team.price * (1 - off), off, total: INFO.team.price * (1 - off) * n }; };
+  const teamCard = t => `<div class="card tcard"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">${esc(t.name)}</h2><span class="dim">${t.members.length} of ${t.seats} joined</span></div>
+    ${t.status === 'paid' ? `<p>Send this link to your team. Each person signs up, uploads selfies, and gets their headshots.</p><div class="row"><input class="tin" readonly value="${esc(t.link)}" id="lk${t.id}" style="flex:1"><button class="btn dark" data-copy="${esc(t.link)}">Copy link</button></div>`
+      : `<p>Ready to pay: ${t.seats} people × ${cur(t.price.each)}${t.price.off ? ` (${t.price.off * 100}% off)` : ''} = <b>${cur(t.price.total)}</b></p><button class="btn gold" data-pay="${t.id}">Pay and get the invite link</button>`}
+    ${t.members.length ? `<table class="mt"><thead><tr><th>Person</th><th>Status</th><th>Headshots</th></tr></thead><tbody>${t.members.map(m => `<tr><td>${esc(m.email)}</td><td>${{ draft: m.photos ? `Uploading (${m.photos} selfies)` : 'Joined', paid: 'Starting', training: 'Learning their face', generating: 'Making photos', done: 'Ready', failed: 'Needs a retry' }[m.status] || esc(m.status)}${m.status !== 'done' && m.progress ? ` · ${m.progress}%` : ''}</td><td>${m.results.length ? `<div class="mrow">${m.results.slice(0, 4).map(u => `<a href="${u}?dl=1" download title="Download"><img src="${u}" alt="Headshot of ${esc(m.email)}" loading="lazy"></a>`).join('')}</div>` : '<span class="dim">–</span>'}</td></tr>`).join('')}</tbody></table>` : ''}
+    <p class="dim small">Starred photos come first. Each person picks their favourites in their own gallery.</p></div>`;
+  $('#view').innerHTML = `${header()}<div class="wiz" style="max-width:980px"><h1>Team headshots</h1>${T.map(teamCard).join('')}
+    ${T.length ? '<details class="card auth-in"><summary><b>Set up another team</b></summary>' : '<div class="card auth-in"><h2 style="margin-top:0">Set up your team</h2>'}<label class="tl">Team or company name</label><input class="tin" id="tn" maxlength="80" placeholder="Acme Ltd">
+      <label class="tl">How many people?</label><input class="tin" id="ts" type="number" min="3" max="500" value="5">
+      <label class="tl">Your team's look (up to ${INFO.packs[INFO.team.pack].styles})</label><div class="styles-g">${Object.entries(INFO.styles).map(([k, n], i) => `<button class="sty" data-ts="${k}" aria-pressed="false">${art(k, i)}<b>${esc(n)}</b><span class="ck">✓</span></button>`).join('')}</div>
+      <p id="tp" class="lead" style="margin:14px 0"></p><button class="btn dark" id="tmk">Continue</button>${T.length ? '</details>' : '</div>'}</div>`;
+  let sty = []; const upd = () => { const n = Math.max(3, +$('#ts').value || 3), p = price(n); $('#tp').innerHTML = `${n} people × ${cur(p.each)}${p.off ? ` <span class="dim">(${p.off * 100}% off)</span>` : ''} = <b>${cur(p.total)}</b>`; }; upd(); $('#ts').oninput = upd;
+  $$('[data-ts]').forEach(b => b.onclick = () => { const k = b.dataset.ts; if (sty.includes(k)) sty = sty.filter(x => x !== k); else if (sty.length < INFO.packs[INFO.team.pack].styles) sty.push(k); else return toast('Up to ' + INFO.packs[INFO.team.pack].styles + ' looks per team'); $$('[data-ts]').forEach(x => { const on = sty.includes(x.dataset.ts); x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); });
+  $('#tmk').onclick = async () => { try { const r = await api('teams', { body: { name: $('#tn').value, seats: +$('#ts').value, styles: sty } }); history.replaceState(null, '', '/team?t=' + r.team.id); teamPage(); } catch (e) { toast(e.message); } };
+  $$('[data-pay]').forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await api(`teams/${b.dataset.pay}/checkout`, { body: {} }); if (r.url.startsWith('/')) { history.replaceState(null, '', r.url); teamPage(); } else location.href = r.url; } catch (e) { toast(e.message); b.disabled = false; } });
+  $$('[data-copy]').forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast('Invite link copied')));
+  if (T.some(t => t.members.some(m => !['done', 'draft', 'failed'].includes(m.status)))) pollT = setTimeout(() => location.pathname === '/team' && teamPage(), 15000);
 }

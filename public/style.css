@@ -75,3 +75,7 @@ a{color:var(--ink)}button,input{font:inherit;color:inherit}button{cursor:pointer
 .tup{display:flex;flex-direction:column;gap:10px}.tup h3{margin:0}.tup label{display:flex;flex-direction:column;gap:4px;font-size:14px;font-weight:600}.tup label.chk{flex-direction:row;align-items:center;gap:8px;font-weight:500}.tup select{padding:8px;border-radius:10px;border:1px solid #ddd}
 @media (max-width:760px){.tub{grid-template-columns:1fr}}
 .tup input[type=range],.tup input[type=checkbox]{accent-color:#14120c}
+
+.tcard{margin-bottom:16px}.mt{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}.mt th,.mt td{text-align:left;padding:8px 6px;border-bottom:1px solid #ece8df;vertical-align:middle}.mrow{display:flex;gap:4px}.mrow img{width:44px;height:56px;object-fit:cover;border-radius:6px;display:block}
+.eyebrow{font-weight:700;color:#8a6a1f;margin:0 0 6px}
+.tl{display:block;font-weight:700;font-size:14px;margin:12px 0 6px}.tin{width:100%;padding:11px 13px;border:1.5px solid var(--line);border-radius:12px;background:#fff;font:inherit;box-sizing:border-box}
