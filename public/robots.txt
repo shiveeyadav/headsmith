@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://headsmith.shipvolta.com/sitemap.xml
