@@ -218,7 +218,7 @@ async function orderPage(oid) {
     $$('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; draw(); });
     $$('[data-fv]').forEach(b => b.onclick = async () => { o = (await api(`orders/${o.id}/fav`, { body: { url: b.dataset.fv } })).order; draw(); });
     $$('[data-z]').forEach(im => im.onclick = () => { const d = document.createElement('div'); d.className = 'lb'; d.innerHTML = `<img src="${im.dataset.z}" alt=""><button class="x" aria-label="Close">✕</button>`; d.onclick = () => d.remove(); document.body.appendChild(d); });
-    $$('[data-ed]').forEach(b => b.onclick = () => touchUp(b.dataset.ed));
+    $$('[data-ed]').forEach(b => b.onclick = () => touchUp(b.dataset.ed, o));
     if ($('#cug')) $('#cug').onclick = async () => { $('#cug').disabled = true; try { await api(`orders/${o.id}/custom`, { body: { outfit: $('#cuo').value, back: $('#cub').value, label: OUTF[$('#cuo').value] + ', ' + BACKN[$('#cub').value] } }); toast('Making 4 photos in your style, about 2 minutes'); orderPage(o.id); } catch (e) { toast(e.message); $('#cug').disabled = false; } };
     if ($('#rdo')) $('#rdo').onclick = async () => { $('#rdo').disabled = true; try { await api(`orders/${o.id}/redo`, { body: { style: $('#rds').value } }); toast('Making 4 more photos, about 2 minutes'); orderPage(o.id); } catch (e) { toast(e.message); $('#rdo').disabled = false; } };
     $('#dla').onclick = async () => { for (const r of list) { const a = document.createElement('a'); a.href = r.url + '?dl=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); await new Promise(x => setTimeout(x, 350)); } }; };
@@ -237,7 +237,7 @@ async function account() {
 route();
 
 // ---------- touch up: crop for LinkedIn or a CV, light, warmth, smoother skin, a round preview. In the browser, free. ----------
-function touchUp(url) {
+function touchUp(url, order) {
   const CROPS = { orig: ['Original', 0], sq: ['LinkedIn (square)', 1], cv: ['CV / passport (4:5)', 0.8], wide: ['Banner (16:9)', 16 / 9] };
   const st = { crop: 'sq', bright: 0, contrast: 0, warm: 0, smooth: 0, zoom: 1, y: 0, round: true };
   const d = document.createElement('div'); d.className = 'tu'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Touch up this photo');
@@ -245,7 +245,8 @@ function touchUp(url) {
     <label>Shape<select id="tucr">${Object.entries(CROPS).map(([k, [l]]) => `<option value="${k}" ${k === st.crop ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     ${[['zoom', 'Zoom', 1, 2, 0.01], ['y', 'Move up / down', -0.3, 0.3, 0.01], ['bright', 'Brightness', -40, 40, 1], ['contrast', 'Contrast', -30, 30, 1], ['warm', 'Warmth', -30, 30, 1], ['smooth', 'Smooth skin', 0, 10, 1]].map(([k, l, a, b, sp]) => `<label>${l}<input type="range" data-k="${k}" min="${a}" max="${b}" step="${sp}" value="${st[k]}"></label>`).join('')}
     <label class="chk"><input type="checkbox" id="tuo" checked> Show the round profile-photo preview</label>
-    <div class="row"><button class="btn dark" id="tud">Download</button><button class="btn ghost" id="tux">Close</button></div><p class="dim small">Your original stays as it is. This saves a new copy.</p></div></div>`;
+    <div class="row"><button class="btn dark" id="tud">Download</button><button class="btn ghost" id="tux">Close</button></div><p class="dim small">Your original stays as it is. This saves a new copy.</p>
+    ${order && order.bgLeft > 0 ? `<div class="tubg"><h3>New background (AI)</h3><p class="dim small">Keeps you exactly the same in this photo and changes only what is behind you. ${order.bgLeft} left for this order.</p><div class="row"><select id="tubk" aria-label="New background">${Object.entries(BACKN).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><button class="btn sm gold" id="tubg">Change background</button></div></div>` : ''}</div></div>`;
   document.body.appendChild(d); const cv = d.querySelector('#tuc'), x = cv.getContext('2d'), img = new Image(); img.crossOrigin = 'anonymous';
   const draw = () => { if (!img.naturalWidth) return; const W = img.naturalWidth, H = img.naturalHeight, ar = CROPS[st.crop][1] || W / H;
     let cw = W, ch = cw / ar; if (ch > H) { ch = H; cw = ch * ar; } cw /= st.zoom; ch /= st.zoom; const cx = (W - cw) / 2, cy = Math.max(0, Math.min(H - ch, (H - ch) / 2 + st.y * H));
@@ -259,6 +260,8 @@ function touchUp(url) {
   d.querySelector('#tucr').onchange = e => { st.crop = e.target.value; draw(); }; d.querySelector('#tuo').onchange = e => { st.round = e.target.checked; draw(); };
   const close = () => { d.remove(); removeEventListener('keydown', k); }, k = e => { if (e.key === 'Escape') close(); }; addEventListener('keydown', k);
   d.querySelector('#tux').onclick = close; d.onclick = e => { if (e.target === d) close(); };
+  if (d.querySelector('#tubg')) d.querySelector('#tubg').onclick = async () => { const bt = d.querySelector('#tubg'); bt.disabled = true; bt.textContent = 'Changing the background… about 20 seconds';
+    try { const j = await api(`orders/${order.id}/background`, { body: { url, back: d.querySelector('#tubk').value } }); toast('Done: your photo with the new background is in your gallery'); close(); orderPage(order.id); } catch (e) { toast(e.message); bt.disabled = false; bt.textContent = 'Change background'; } };
   d.querySelector('#tud').onclick = () => cv.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'headshot-' + st.crop + '.jpg'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('Downloaded'); }, 'image/jpeg', 0.94);
 }
 

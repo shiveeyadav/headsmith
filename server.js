@@ -46,7 +46,7 @@ const STYLES = {
 // "Design your own" (like Aragon's custom prompts): the customer picks an outfit and a background for 4 more photos
 const OUTFITS = { suit: 'a tailored dark suit and white shirt', blazer: 'a smart navy blazer over a light shirt', shirt: 'a crisp white button-down shirt', turtleneck: 'a black turtleneck', knit: 'a soft cream knit sweater', denim: 'a casual denim jacket', tee: 'a plain t-shirt', coat: 'a camel wool coat', dress: 'an elegant dark dress', medical: 'a white medical coat', chef: 'a white chef jacket', hoodie: 'a smart minimal hoodie' };
 const BACKS = { grey: 'plain soft grey studio backdrop', white: 'clean white studio background', black: 'deep black studio background', navy: 'deep navy studio backdrop', beige: 'warm beige seamless backdrop', office: 'modern bright office softly blurred', park: 'green park with soft bokeh, golden hour', city: 'city street softly blurred, overcast light', library: 'library shelves softly blurred, warm light', cafe: 'cosy café softly blurred, window light', beach: 'sunny beach softly blurred', brick: 'exposed brick wall, soft light' };
-const CUSTOM_SETS = 2;
+const CUSTOM_SETS = 2, BG_EDITS = 6; // AI background changes on one chosen photo, per order
 
 // ---------- storage ----------
 const DB_FILE = path.join(DATA_DIR, 'db.json');
@@ -161,7 +161,7 @@ const TEAM_PRICE = +(process.env.TEAM_PRICE || 29), TEAM_PACK = 'starter';
 const teamPrice = n => { const off = n >= 25 ? 0.2 : n >= 10 ? 0.1 : 0; return { each: Math.round(TEAM_PRICE * (1 - off) * 100) / 100, off, total: Math.round(TEAM_PRICE * (1 - off) * n * 100) / 100 }; };
 const teamOut = (t, req) => { const members = Object.values(db.orders).filter(o => o.team === t.id); return { id: t.id, name: t.name, seats: t.seats, styles: t.styles, status: t.status, created: t.created, price: teamPrice(t.seats), link: t.status === 'paid' ? base(req) + '/join/' + t.code : '',
   members: members.map(o => ({ email: o.user, status: o.status, progress: o.progress || 0, photos: o.photos.length, results: o.status === 'done' ? (o.results || []).filter(r => r.fav).concat((o.results || []).filter(r => !r.fav)).slice(0, 8).map(r => `/img/${o.id}/${r.file}`) : [], favs: (o.results || []).filter(r => r.fav).length })), left: Math.max(0, t.seats - members.length) }; };
-const pubOrder = o => ({ team: o.team ? (db.teams[o.team] || {}).name || 'Your team' : '', notice: o.notice || '', customLeft: o.lora && o.status === 'done' && Date.now() - (o.finished || 0) < 30 * 864e5 ? CUSTOM_SETS - (o.custom || []).length : 0, redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
+const pubOrder = o => ({ bgLeft: o.status === 'done' && Date.now() - (o.finished || 0) < 30 * 864e5 ? BG_EDITS - (o.bgEdits || 0) : 0, team: o.team ? (db.teams[o.team] || {}).name || 'Your team' : '', notice: o.notice || '', customLeft: o.lora && o.status === 'done' && Date.now() - (o.finished || 0) < 30 * 864e5 ? CUSTOM_SETS - (o.custom || []).length : 0, redo: !o.bonus && !!o.lora && o.status === 'done', redoStyle: o.bonus ? o.bonus.style : '', test: !!o.test, id: o.id, pack: o.pack, styles: o.styles, gender: o.gender, status: o.status, progress: o.progress || 0, photos: o.photos.length, created: o.created, finished: o.finished || 0, error: o.error || '', demo: !!o.demo, paidAt: o.paidAt || 0,
   results: (o.results || []).map(r => ({ url: `/img/${o.id}/${r.file}`, style: r.style, fav: !!r.fav })), thumbs: o.photos.slice(0, 12).map(f => `/up/${o.id}/${f}`) });
 
 http.createServer(async (req, res) => {
@@ -246,6 +246,19 @@ http.createServer(async (req, res) => {
         o.custom = o.custom || []; if (o.custom.length >= CUSTOM_SETS) return send(res, 400, { error: `You have used your ${CUSTOM_SETS} custom styles for this order.` });
         const c = { outfit: b.outfit, back: b.back, label: clean(b.label, 60) || 'Your style', at: Date.now() }; o.custom.push(c); delete o.notice;
         o.customPending = true; o.status = 'generating'; o.progress = 60; save(); runCustom(o, c); return send(res, 200, { order: pubOrder(o) }); }
+      if ((m = M('POST', /^\/api\/orders\/(\w+)\/background$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); // AI: same photo, new background
+        if (o.status !== 'done') return send(res, 400, { error: 'Your photos need to be ready first.' }); if (!BACKS[b.back]) return send(res, 400, { error: 'Pick a background.' });
+        if (Date.now() - (o.finished || 0) > 30 * 864e5) return send(res, 400, { error: 'Background changes are available for 30 days.' });
+        if ((o.bgEdits || 0) >= BG_EDITS) return send(res, 400, { error: `You have used your ${BG_EDITS} background changes for this order.` });
+        const r = (o.results || []).find(x => `/img/${o.id}/${x.file}` === b.url); if (!r) return send(res, 404, { error: 'Photo not found' });
+        if (aiPaused()) return send(res, 503, { error: 'The AI is paused for a moment. Please try again later.' });
+        const dir = path.join(OUT, o.id), src = path.join(dir, r.file), name = `b${o.results.length}.jpg`;
+        try {
+          if (!FAL) fs.copyFileSync(src, path.join(dir, name));
+          else { const g = await falRun('fal-ai/flux-pro/kontext', { prompt: `Change only the background to a ${BACKS[b.back]}. Keep the person exactly the same: face, expression, hair, skin tone, clothes, pose, framing and the light on them. Professional headshot photo.`, image_url: 'data:image/jpeg;base64,' + fs.readFileSync(src).toString('base64'), output_format: 'jpeg', safety_tolerance: '2' });
+            const url = g.images && g.images[0] && g.images[0].url; if (!url) throw new Error('no image'); fs.writeFileSync(path.join(dir, name), Buffer.from(await (await fetch(url)).arrayBuffer())); }
+          o.bgEdits = (o.bgEdits || 0) + 1; o.results.push({ file: name, style: r.style, look: 'New background', from: r.file }); save(); return send(res, 200, { order: pubOrder(o), url: `/img/${o.id}/${name}` });
+        } catch (e) { console.error('background', o.id, e.message); return send(res, 502, { error: 'The new background could not be made this time. Nothing was used up, please try again.' }); } }
       if ((m = M('POST', /^\/api\/orders\/(\w+)\/redo$/))) { const o = own(m[1]); if (!o) return send(res, 404, { error: 'Not found' }); // one free redo: 4 more photos in a style
         if (o.status !== 'done' || !o.lora) return send(res, 400, { error: 'Your photos need to be ready first.' });
         if (o.bonus) return send(res, 400, { error: 'You have already used your free redo for this order.' });
